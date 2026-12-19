@@ -26,6 +26,21 @@ function ResultCard() {
   );
 }
 
+// What changed in the latest update. Shown once per update, until dismissed.
+function WhatsNew() {
+  const { S } = useApp();
+  const [, bump] = useState(0);
+  const a = S.announcement;
+  if (!a || lsGet('li_news_seen') === a.id) return null;
+  return (
+    <section className="card setup">
+      <div><p className="eyebrow">What’s new</p><h2>{a.title}</h2></div>
+      <p>{a.body}</p>
+      <div className="btns"><button className="btn" onClick={() => { lsSet('li_news_seen', a.id); bump((n) => n + 1); }}>Got it</button></div>
+    </section>
+  );
+}
+
 // In money groups, ask anyone who hasn't said how to pay them. Comes back every 2 days until done.
 function PayDetailsCard() {
   const { S, act } = useApp();
@@ -113,6 +128,7 @@ export default function Today({ personId }) {
         <Stat label={isMe ? 'You owe' : 'Owes'} icon={Wallet} sub={favors ? `plus ${favors} favor${favors > 1 ? 's' : ''}` : debts.length ? 'Open from past weeks' : 'All square'}><Money cents={oweCents} /></Stat>
       </div>
 
+      {isMe ? <WhatsNew /> : null}
       {isMe ? <SetupCard /> : null}
       {isMe ? <PayDetailsCard /> : null}
       {isMe ? <MoneyPrompts /> : null}
@@ -127,7 +143,7 @@ export default function Today({ personId }) {
         {isMe ? (
           <div className="cta-row">
             <button className="btn primary" onClick={pickGym}><Camera size={17} aria-hidden="true" />{loggedToday ? 'Post another' : 'Log today’s gym'}</button>
-            <span className="muted small">{loggedToday ? 'Extra posts are welcome but count once.' : 'Post a photo or video at the gym. Only today counts.'}</span>
+            <span className="muted small">{loggedToday ? 'Extra posts are welcome but count once.' : 'Taken live with the in-app camera. No camera-roll uploads. Only today counts.'}</span>
           </div>
         ) : null}
       </section>
