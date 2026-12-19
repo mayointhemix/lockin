@@ -12,6 +12,7 @@ import Board from './Board.jsx';
 import Feed from './Feed.jsx';
 import Ledger from './Ledger.jsx';
 import Settings from './Settings.jsx';
+import CameraSheet from './Camera.jsx';
 
 const NAV = [
   { group: 'This week', items: [{ id: 'today', label: 'Home', icon: Home }, { id: 'board', label: 'Board', icon: Trophy }, { id: 'feed', label: 'Feed', icon: Images }] },
@@ -70,6 +71,7 @@ export default function App() {
   const [gym, setGym] = useState(null); // { file, preview }
   const [gymNote, setGymNote] = useState('');
   const [progress, setProgress] = useState(null);
+  const [cam, setCam] = useState(null); // { mode: 'gym' } | { mode: 'proof', goal }
   const [accounts, setAccounts] = useState([]); // this person's groups on this device
   const [groupsOpen, setGroupsOpen] = useState(false);
 
@@ -78,6 +80,7 @@ export default function App() {
   const stateRef = useRef({ tab: route.tab, viewWeek, S: null });
   const gymInput = useRef(null);
   const proofInput = useRef(null);
+  const videoInput = useRef(null);
   const proofGoal = useRef(null);
   stateRef.current = { tab: route.tab, viewWeek, S };
 
@@ -178,29 +181,32 @@ export default function App() {
   const go = useCallback((id) => { setCmdOpen(false); window.location.hash = `#${id}`; window.scrollTo(0, 0); }, []);
 
   // ---- uploads ----
-  const pickGym = () => gymInput.current?.click();
-  const onGymFile = (e) => {
-    const file = e.target.files[0]; e.target.value = '';
+  // Posts come from the live in-app camera. The hidden inputs below are phone-only fallbacks that
+  // open the phone's own camera (capture), never the camera roll.
+  const pickGym = () => setCam({ mode: 'gym' });
+  const gotGym = (file) => {
     if (!file) return;
-    setGym({ file, preview: file.type.startsWith('image/') ? URL.createObjectURL(file) : null });
-    setGymNote(''); setProgress(null);
+    setGym((old) => { if (old?.preview) URL.revokeObjectURL(old.preview); return { file, preview: file.type.startsWith('image/') ? URL.createObjectURL(file) : null }; });
+    setGymNote(''); setProgress(null); setCam(null);
   };
+  const onGymFile = (e) => { const file = e.target.files[0]; e.target.value = ''; gotGym(file); };
   const closeGym = () => { if (busy.current) return; if (gym?.preview) URL.revokeObjectURL(gym.preview); setGym(null); };
   const sendGym = async () => {
     busy.current = true; setProgress(0);
     try {
-      await uploadCheckin({ file: gym.file, kind: 'gym', note: gymNote, onProgress: setProgress });
+      const r = await uploadCheckin({ file: gym.file, kind: 'gym', note: gymNote, onProgress: setProgress });
       busy.current = false;
       if (gym.preview) URL.revokeObjectURL(gym.preview);
       setGym(null); setProgress(null);
-      toast.success('Logged. That counts.');
+      toast.success('Logged. That counts.', r.also?.length ? { description: `Also posted to ${r.also.join(', ')}.` } : undefined);
       setView(null); go('today'); refresh();
     } catch (err) { busy.current = false; setProgress(null); toast.error(err.message); }
   };
-  const pickProof = (g) => { proofGoal.current = g; proofInput.current?.click(); };
-  const onProofFile = async (e) => {
-    const file = e.target.files[0]; e.target.value = '';
+  const pickProof = (g) => { proofGoal.current = g; setCam({ mode: 'proof', goal: g }); };
+  const onProofFile = (e) => { const file = e.target.files[0]; e.target.value = ''; gotProof(file); };
+  const gotProof = async (file) => {
     const g = proofGoal.current;
+    setCam(null);
     if (!file || !g) return;
     const note = await ask({ title: 'Add a note?', description: `Proof for “${g.title}”. The note is optional.`, input: true, placeholder: 'Optional', confirmLabel: 'Post proof' });
     if (note === null) return;
@@ -315,8 +321,20 @@ export default function App() {
           ))}
         </nav>
 
-        <input ref={gymInput} type="file" accept="image/*,video/*" hidden onChange={onGymFile} />
-        <input ref={proofInput} type="file" accept="image/*,video/*" hidden onChange={onProofFile} />
+        <input ref={gymInput} type="file" accept="image/*" capture="environment" hidden onChange={onGymFile} />
+        <input ref={proofInput} type="file" accept="image/*" capture="environment" hidden onChange={onProofFile} />
+        <input ref={videoInput} type="file" accept="video/*" capture="environment" hidden onChange={(e) => (cam?.mode === 'proof' ? onProofFile(e) : onGymFile(e))} />
+
+        {cam ? (
+          <CameraSheet
+            title={cam.mode === 'gym' ? 'Log today’s gym' : `Proof: ${cam.goal.title}`}
+            who={S.me.name}
+            onPhoto={cam.mode === 'gym' ? gotGym : gotProof}
+            onNativePhoto={() => (cam.mode === 'gym' ? gymInput : proofInput).current?.click()}
+            onNativeVideo={() => videoInput.current?.click()}
+            onClose={() => setCam(null)}
+          />
+        ) : null}
 
         <Drawer.Root open={!!gym} onOpenChange={(o) => { if (!o) closeGym(); }}>
           <Drawer.Portal>
@@ -325,13 +343,13 @@ export default function App() {
               <div className="dw-inner">
                 <div className="dw-handle" aria-hidden="true" />
                 <Drawer.Title className="dw-title">Log today’s gym</Drawer.Title>
-                <Drawer.Description className="muted small">Only today counts. No backdating.</Drawer.Description>
+                <Drawer.Description className="muted small">Only today counts. No backdating.{S.me.crosspost && S.me.otherGroups.length ? ` This also posts to ${S.me.otherGroups.join(', ')}.` : ''}</Drawer.Description>
                 {gym?.preview ? <img className="dw-media" src={gym.preview} alt="Your gym photo" /> : <div className="dw-file"><Camera size={18} aria-hidden="true" />{gym?.file.name}</div>}
                 <label htmlFor="gym-note">Note (optional)</label>
                 <input id="gym-note" value={gymNote} onChange={(e) => setGymNote(e.target.value)} placeholder="Leg day. Hated it." maxLength={280} />
                 {progress !== null ? <div className="bar"><i style={{ width: `${Math.round(progress * 100)}%` }} /></div> : null}
                 <div className="btns end">
-                  <button className="btn" onClick={pickGym} disabled={progress !== null}>Choose another</button>
+                  <button className="btn" onClick={pickGym} disabled={progress !== null}>Retake</button>
                   <button className="btn primary" onClick={sendGym} disabled={progress !== null}>{progress !== null ? 'Posting…' : 'Post'}</button>
                 </div>
               </div>

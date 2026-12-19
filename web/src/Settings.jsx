@@ -82,6 +82,15 @@ export default function Settings() {
       <h1>Your <span className="accent">settings</span></h1>
       <section className="card">
         <div className="card-head"><div><p className="eyebrow">Groups</p><h2>You’re in {S.group.name}</h2></div><button className="btn" onClick={openGroups}>Switch or start a group</button></div>
+        {S.me.otherGroups.length ? (
+          <>
+            <label className="check">
+              <input type="checkbox" checked={S.me.crosspost} onChange={(e) => act(() => post('/api/me/crosspost', { on: e.target.checked }), e.target.checked ? 'Gym posts now go to all your groups' : 'Gym posts now stay in the group you post from')} />
+              Post my gym check-ins to all my groups
+            </label>
+            <p className="muted small">On: one gym photo counts here and in {S.me.otherGroups.join(', ')}. Bonus-goal proof always stays in its own group.</p>
+          </>
+        ) : null}
       </section>
 
       <div className="two">

@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import NumberFlow from '@number-flow/react';
 import { Flag, Trash2, X } from 'lucide-react';
 import { del, fmtTime, media, post } from './lib.js';
@@ -6,7 +6,23 @@ import { useApp, CommentForm } from './ui.jsx';
 
 const EMOJI = ['🔥', '💪', '👏', '😂', '🤨'];
 
-function PostCard({ c }) {
+// Full-screen photo with an obvious way back. (A plain link used to open the picture on its own
+// page, and the installed app has no back button, so people got stuck there.)
+function PhotoViewer({ src, onClose }) {
+  useEffect(() => {
+    const onKey = (e) => { if (e.key === 'Escape') onClose(); };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [onClose]);
+  return (
+    <div className="viewer" role="dialog" aria-modal="true" aria-label="Photo" onClick={onClose}>
+      <img src={src} alt="Check-in, full size" />
+      <button className="viewer-close" onClick={onClose} aria-label="Close photo"><X size={22} /><span>Close</span></button>
+    </div>
+  );
+}
+
+function PostCard({ c, onOpen }) {
   const { S, act, ask, nameOf } = useApp();
   const isVid = c.mime.startsWith('video/');
   const goal = c.kind === 'proof' ? S.stats.flatMap((s) => [...s.goals, ...s.challenge]).find((g) => g.id === c.goal_id) : null;
@@ -30,7 +46,7 @@ function PostCard({ c }) {
       <div className="media">
         {isVid
           ? <video src={media(c.file)} controls playsInline preload="metadata" />
-          : <a href={media(c.file)} target="_blank" rel="noreferrer"><img src={media(c.thumb || c.file)} loading="lazy" alt="Check-in" /></a>}
+          : <button className="media-open" onClick={() => onOpen(media(c.file))} aria-label="Open photo full size"><img src={media(c.thumb || c.file)} loading="lazy" alt="Check-in" /></button>}
       </div>
       {c.note ? <p>{c.note}</p> : null}
       {c.status === 'flagged' ? (
@@ -63,11 +79,13 @@ function PostCard({ c }) {
 
 export default function Feed() {
   const { S } = useApp();
+  const [open, setOpen] = useState(null);
   return (
     <>
+      {open ? <PhotoViewer src={open} onClose={() => setOpen(null)} /> : null}
       <p className="eyebrow date">Feed</p>
       <h1>The <span className="accent">proof</span></h1>
-      {S.feed.length ? <div className="feed">{S.feed.map((c) => <PostCard key={c.id} c={c} />)}</div> : <section className="card"><p className="muted">Nothing yet. Be first.</p></section>}
+      {S.feed.length ? <div className="feed">{S.feed.map((c) => <PostCard key={c.id} c={c} onOpen={setOpen} />)}</div> : <section className="card"><p className="muted">Nothing yet. Be first.</p></section>}
     </>
   );
 }

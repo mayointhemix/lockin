@@ -191,6 +191,30 @@ function recordFail(key) {
 
 const MAX_ACCOUNTS = 10; // groups one device remembers
 
+// The same person in their other groups. "Start another group" copies the creator's PIN hash,
+// and bcrypt hashes are salted, so an identical hash plus the same name can only be that person.
+function siblingsOf(u) {
+  return db.prepare('SELECT * FROM users WHERE id<>? AND active=1 AND pin_hash=? AND name=? COLLATE NOCASE ORDER BY id').all(u.id, u.pin_hash, u.name);
+}
+
+// ---------- release announcement ----------
+// announcement.json in the repo holds one message. The first time the server starts with a new
+// id, everyone with notifications on gets it once. The app also shows it as a "What's new" card.
+function announcement() {
+  try {
+    const a = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'announcement.json'), 'utf8'));
+    return a && a.id && a.title ? { id: String(a.id), title: clean(a.title, 80), body: clean(a.body, 300) } : null;
+  } catch { return null; }
+}
+function sendAnnouncementOnce() {
+  const a = announcement();
+  if (!a || getSetting('announced_id') === a.id) return false;
+  setSetting('announced_id', a.id); // record first, so a crash can never send it twice
+  const everyone = db.prepare('SELECT id FROM users WHERE active=1').all().map((x) => x.id);
+  push.sendToUsers(everyone, { title: a.title, body: a.body, url: '/' }).catch(() => {});
+  return true;
+}
+
 function startSession(res, userId) {
   const token = crypto.randomBytes(24).toString('base64url');
   db.prepare('INSERT INTO sessions(token,user_id,created_at) VALUES(?,?,?)').run(token, userId, now());
@@ -334,7 +358,7 @@ app.post('/api/accounts/restore', auth, (req, res) => {
     if (row) { known.add(row.user_id); live.push(t); }
   }
   if (!live.includes(req.cookies.li_session)) { live.push(req.cookies.li_session); known.add(u.id); }
-  const siblings = db.prepare('SELECT id FROM users WHERE id<>? AND active=1 AND pin_hash=? AND name=? COLLATE NOCASE ORDER BY id').all(u.id, u.pin_hash, u.name);
+  const siblings = siblingsOf(u);
   let added = 0;
   for (const s of siblings) {
     if (known.has(s.id)) continue;
@@ -382,7 +406,12 @@ app.get('/api/state', auth, (req, res) => {
   const comments = db.prepare(`SELECT * FROM comments WHERE group_id=? AND ((checkin_id IS NULL AND week=?)${feedIds.length ? ` OR checkin_id IN (${feedIds.map(() => '?').join(',')})` : ''}) ORDER BY id`).all(gid, week, ...feedIds);
 
   res.json({
-    me: { id: u.id, name: u.name, is_admin: !!u.is_admin, cashapp: u.cashapp, venmo: u.venmo, zelle: u.zelle },
+    me: {
+      id: u.id, name: u.name, is_admin: !!u.is_admin, cashapp: u.cashapp, venmo: u.venmo, zelle: u.zelle,
+      crosspost: !!u.crosspost,
+      otherGroups: siblingsOf(u).map((s) => db.prepare('SELECT name FROM groups WHERE id=?').get(s.group_id)?.name).filter(Boolean),
+    },
+    announcement: announcement(),
     group: { id: gid, name: group.name, invite_code: u.is_admin ? group.invite_code : group.invite_code, rules: groupRules(gid) },
     today: today(), week, weekDays: S.weekDays(week), rules, stats, projection, users, feed, comments, ledger, favors, history,
     firstWeek: group.created_week,
@@ -524,26 +553,43 @@ app.post('/api/checkins', auth, upload.single('file'), async (req, res) => {
   }
   const day = today();
   const week = S.weekStartOf(day);
-  const hadGymToday = !!db.prepare("SELECT 1 FROM checkins WHERE user_id=? AND day=? AND kind='gym' AND status='ok'").get(u.id, day);
-  const id = db.prepare('INSERT INTO checkins(group_id,user_id,week,day,kind,goal_id,file,thumb,mime,note,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)')
-    .run(u.group_id, u.id, week, day, kind, goalId, file, thumb, mime, clean(req.body.note, 280), now()).lastInsertRowid;
-  broadcast(u.group_id, 'feed');
-  const others = members(u.group_id, week).filter((m) => m.id !== u.id).map((m) => m.id);
-  if (kind === 'gym') {
-    const { stats, rules } = weekStats(u.group_id, week);
-    const mine = stats.find((s) => s.id === u.id);
-    push.sendToUsers(others, {
-      title: `${u.name} hit the gym 💪`,
-      body: `${mine.gymDays}/${rules.daysRequired} this week${hadGymToday ? ' (extra post today)' : ''}${req.body.note ? ` — "${clean(req.body.note, 80)}"` : ''}`,
-      url: `/#feed-${id}`, image: thumb ? `/media/${thumb}` : undefined,
-    }).catch(() => {});
-    if (!hadGymToday && mine.gymDays === rules.daysRequired) {
-      push.sendToUsers(others, { title: `${u.name} is locked in 🔒`, body: `${rules.daysRequired}/${rules.daysRequired} gym days done. Are you?`, url: '/#board' }).catch(() => {});
+  const note = clean(req.body.note, 280);
+  // Record the post for one person in one group, and tell that group.
+  const postAs = (who, gId) => {
+    const hadGymToday = !!db.prepare("SELECT 1 FROM checkins WHERE user_id=? AND day=? AND kind='gym' AND status='ok'").get(who.id, day);
+    const id = db.prepare('INSERT INTO checkins(group_id,user_id,week,day,kind,goal_id,file,thumb,mime,note,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)')
+      .run(who.group_id, who.id, week, day, kind, gId, file, thumb, mime, note, now()).lastInsertRowid;
+    broadcast(who.group_id, 'feed');
+    const others = members(who.group_id, week).filter((m) => m.id !== who.id).map((m) => m.id);
+    if (kind === 'gym') {
+      const { stats, rules } = weekStats(who.group_id, week);
+      const mine = stats.find((s) => s.id === who.id);
+      if (mine) {
+        push.sendToUsers(others, {
+          title: `${who.name} hit the gym 💪`,
+          body: `${mine.gymDays}/${rules.daysRequired} this week${hadGymToday ? ' (extra post today)' : ''}${note ? ` — "${clean(note, 80)}"` : ''}`,
+          url: `/#feed-${id}`, image: thumb ? `/media/${thumb}` : undefined,
+        }).catch(() => {});
+        if (!hadGymToday && mine.gymDays === rules.daysRequired) {
+          push.sendToUsers(others, { title: `${who.name} is locked in 🔒`, body: `${rules.daysRequired}/${rules.daysRequired} gym days done. Are you?`, url: '/#board' }).catch(() => {});
+        }
+      }
+    } else {
+      push.sendToUsers(others, { title: `${who.name} posted proof`, body: clean(note, 100) || 'New bonus-goal proof', url: `/#feed-${id}` }).catch(() => {});
     }
-  } else {
-    push.sendToUsers(others, { title: `${u.name} posted proof`, body: clean(req.body.note, 100) || 'New bonus-goal proof', url: `/#feed-${id}` }).catch(() => {});
+    return id;
+  };
+  const id = postAs(u, goalId);
+  // A gym post also counts in the person's other groups, so they don't post the same photo again in each.
+  const also = [];
+  if (kind === 'gym' && u.crosspost) {
+    for (const sib of siblingsOf(u)) {
+      postAs(sib, null);
+      const g = db.prepare('SELECT name FROM groups WHERE id=?').get(sib.group_id);
+      if (g) also.push(g.name);
+    }
   }
-  res.json({ ok: true, id });
+  res.json({ ok: true, id, also });
 });
 
 function ownCheckin(req, res) {
@@ -581,7 +627,9 @@ app.delete('/api/checkins/:id', auth, (req, res) => {
   db.prepare('DELETE FROM checkins WHERE id=?').run(c.id);
   db.prepare('DELETE FROM reactions WHERE checkin_id=?').run(c.id);
   db.prepare('DELETE FROM comments WHERE checkin_id=?').run(c.id);
-  for (const f of [c.file, c.thumb]) if (f) fs.unlink(path.join(UPLOAD_DIR, f), () => {});
+  for (const f of [c.file, c.thumb]) {
+    if (f && !db.prepare('SELECT 1 FROM checkins WHERE file=? OR thumb=?').get(f, f)) fs.unlink(path.join(UPLOAD_DIR, f), () => {});
+  }
   broadcast(c.group_id, 'feed');
   res.json({ ok: true });
 });
@@ -602,8 +650,8 @@ app.post('/api/checkins/:id/react', auth, (req, res) => {
 
 app.get('/media/:file', auth, (req, res) => {
   const name = path.basename(req.params.file);
-  const c = db.prepare('SELECT group_id, mime FROM checkins WHERE file=? OR thumb=?').get(name, name);
-  if (!c || c.group_id !== req.user.group_id) return res.sendStatus(404);
+  const c = db.prepare('SELECT 1 FROM checkins WHERE (file=? OR thumb=?) AND group_id=?').get(name, name, req.user.group_id);
+  if (!c) return res.sendStatus(404);
   res.set('Cache-Control', 'private, max-age=604800');
   res.sendFile(path.join(UPLOAD_DIR, name));
 });
@@ -680,6 +728,12 @@ app.put('/api/me', auth, (req, res) => {
   }
   broadcast(u.group_id, 'members');
   res.json({ ok: true });
+});
+
+app.post('/api/me/crosspost', auth, (req, res) => {
+  const on = req.body.on ? 1 : 0;
+  for (const who of [req.user, ...siblingsOf(req.user)]) db.prepare('UPDATE users SET crosspost=? WHERE id=?').run(on, who.id);
+  res.json({ ok: true, crosspost: !!on });
 });
 
 app.put('/api/group', auth, admin, (req, res) => {
@@ -875,6 +929,7 @@ function remindDebts() {
 
 if (require.main === module) {
   runSettlements();
+  setTimeout(sendAnnouncementOnce, 45 * 1000); // after a deploy's health check, so a rolled-back release stays quiet
   cron.schedule('0 10 * * *', remindDebts, { timezone: TZ });
   cron.schedule('*/5 * * * *', runSettlements, { timezone: TZ });
   cron.schedule('0 19 * * *', () => remind('No gym yet today', (s, need, left) => (need > left
@@ -884,4 +939,4 @@ if (require.main === module) {
   app.listen(PORT, process.env.HOST || '0.0.0.0', () => console.log(`Lock In running on :${PORT}`));
 }
 
-module.exports = { app, runSettlements, settleWeekIfDue, remindDebts };
+module.exports = { app, runSettlements, settleWeekIfDue, remindDebts, sendAnnouncementOnce };
