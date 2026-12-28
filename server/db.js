@@ -62,6 +62,13 @@ CREATE TABLE IF NOT EXISTS push_subs (endpoint TEXT PRIMARY KEY, user_id INTEGER
 const hasCol = (table, col) => db.prepare(`PRAGMA table_info(${table})`).all().some((c) => c.name === col);
 if (!hasCol('users', 'unseen')) db.exec('ALTER TABLE users ADD COLUMN unseen INTEGER NOT NULL DEFAULT 0');
 if (!hasCol('users', 'crosspost')) db.exec('ALTER TABLE users ADD COLUMN crosspost INTEGER NOT NULL DEFAULT 1'); // gym posts also go to the person's other groups
+if (!hasCol('goals', 'mode')) db.exec("ALTER TABLE goals ADD COLUMN mode TEXT NOT NULL DEFAULT 'all'"); // 'all' = points when target hit, 'each' = points per action
+db.exec(`CREATE TABLE IF NOT EXISTS proposals (
+  id INTEGER PRIMARY KEY, group_id INTEGER NOT NULL, owner_id INTEGER NOT NULL, -- owner_id 0 = group challenge
+  action TEXT NOT NULL, match_title TEXT, title TEXT, target INTEGER, points INTEGER, mode TEXT,
+  created_by INTEGER NOT NULL, created_at INTEGER NOT NULL, status TEXT NOT NULL DEFAULT 'pending',
+  votes_json TEXT NOT NULL DEFAULT '{}', resolved_at INTEGER
+)`);
 if (!hasCol('ledger', 'paid_at')) db.exec('ALTER TABLE ledger ADD COLUMN paid_at INTEGER'); // when the payer tapped "I paid"
 
 const getSetting = (k) => db.prepare('SELECT value FROM settings WHERE key=?').get(k)?.value;

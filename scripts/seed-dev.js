@@ -60,10 +60,22 @@ async function postPhoto(c, fields) {
   await tasha.post('/api/join', { name: 'Tasha', pin: PIN, code });
   await jay.post('/api/join', { name: 'Jay', pin: PIN, code });
 
-  await mayo.post('/api/goals', { title: 'Cold plunge', target: 2, points: 25 });
-  await mayo.post('/api/goals', { title: 'Read 20 pages', target: 5, points: 10 });
-  await tasha.post('/api/goals', { title: 'Run 10 miles', target: 1, points: 30 });
-  await mayo.post('/api/goals', { title: '10k steps a day', target: 5, points: 20, challenge: true });
+  // Goal changes need everyone's agreement, so each example member proposes and the others agree.
+  const everyone = [mayo, tasha, jay];
+  const agreeAll = async () => {
+    for (const c of everyone) {
+      const s = await c.get('/api/state');
+      for (const p of s.proposals.filter((x) => x.status === 'pending' && x.created_by !== s.me.id && !x.votes[s.me.id])) await c.post(`/api/proposals/${p.id}/vote`, { yes: true });
+    }
+  };
+  const idIn = async (c) => (await c.get('/api/state')).me.id;
+  await mayo.post('/api/proposals', { action: 'add', ownerId: await idIn(mayo), title: 'Cold plunge', target: 2, points: 25, mode: 'all' });
+  await mayo.post('/api/proposals', { action: 'add', ownerId: await idIn(mayo), title: 'Post reels', target: 7, points: 1, mode: 'each' });
+  await tasha.post('/api/proposals', { action: 'add', ownerId: await idIn(tasha), title: 'Run 10 miles', target: 1, points: 30, mode: 'all' });
+  await mayo.post('/api/proposals', { action: 'add', ownerId: 0, title: '10k steps a day', target: 5, points: 1, mode: 'each' });
+  await agreeAll();
+  // One left waiting, so the "needs agreement" card has something to show.
+  await jay.post('/api/proposals', { action: 'add', ownerId: await idIn(jay), title: 'Journal', target: 5, points: 1, mode: 'each' });
 
   let state = await tasha.get('/api/state');
   const idOf = (name) => state.users.find((u) => u.name === name).id;
@@ -73,6 +85,8 @@ async function postPhoto(c, fields) {
   const first = await postPhoto(tasha, { kind: 'gym', note: 'Legs. Stairs are a problem now.' });
   await postPhoto(jay, { kind: 'gym', note: '' });
   await postPhoto(tasha, { kind: 'proof', goal_id: tashaGoal.id, note: 'Ten done' });
+  await postPhoto(tasha, { kind: 'food', note: 'Chicken, rice, broccoli' });
+  await postPhoto(jay, { kind: 'food', note: 'Protein shake' });
 
   await jay.post('/api/comments', { text: 'Who is skipping Friday?' });
   await jay.post('/api/comments', { text: 'Strong', checkin_id: first.id });

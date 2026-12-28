@@ -2,7 +2,7 @@
 import React, { createContext, useContext } from 'react';
 import NumberFlow from '@number-flow/react';
 import { Check, Minus, Plus, Camera, Play, Flag } from 'lucide-react';
-import { DOW, post, formData, media } from './lib.js';
+import { DOW, post, media } from './lib.js';
 
 export const Ctx = createContext(null);
 export const useApp = () => useContext(Ctx);
@@ -42,13 +42,17 @@ export function DayStrip({ days }) {
 
 export function GoalRow({ g, mine, onProof }) {
   const { act } = useApp();
+  const each = g.mode === 'each';
   const done = g.count >= g.target;
+  const earned = each ? Math.min(g.count, g.target) * g.points : (done ? g.points : 0);
   const inc = (delta) => act(() => post(`/api/counters/${g.id}`, { delta }));
   return (
     <div className="goal">
       <div className="goal-head">
         <span className="goal-title">{g.title}</span>
-        {done ? <span className="pill good">+{g.points}</span> : <span className="muted small">{g.points} pts</span>}
+        {each
+          ? <><span className={`pill ${earned ? 'good' : ''}`}>+<NumberFlow value={earned} /></span><span className="muted small">{g.points} pt each</span></>
+          : (done ? <span className="pill good">+{g.points}</span> : <span className="muted small">{g.points} pts when done</span>)}
         <span className="mono count"><NumberFlow value={g.count} /> / {g.target}</span>
       </div>
       <div className={`bar ${done ? 'done' : ''}`}><i style={{ width: `${Math.min(100, (g.count / g.target) * 100)}%` }} /></div>
@@ -60,27 +64,6 @@ export function GoalRow({ g, mine, onProof }) {
         </div>
       ) : null}
     </div>
-  );
-}
-
-export function NewGoalForm({ isChallenge }) {
-  const { S, act } = useApp();
-  const submit = (ev) => {
-    ev.preventDefault();
-    const f = ev.currentTarget;
-    const d = { ...formData(f), challenge: !!isChallenge };
-    f.reset();
-    act(() => post('/api/goals', d), S.edit.isNext ? 'Added. Starts next week.' : 'Added');
-  };
-  return (
-    <form className="stack" onSubmit={submit}>
-      <input name="title" placeholder={isChallenge ? 'e.g. 10k steps a day' : 'e.g. Film short-form reels'} aria-label="Goal name" maxLength={60} required />
-      <div className="grid2">
-        <label>Target this week<input name="target" type="number" min="1" defaultValue="1" inputMode="numeric" /></label>
-        <label>Points when hit<input name="points" type="number" min="0" defaultValue="10" inputMode="numeric" /></label>
-      </div>
-      <button className="btn primary full">Add</button>
-    </form>
   );
 }
 

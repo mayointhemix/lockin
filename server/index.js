@@ -60,9 +60,9 @@ function goalsFor(groupId, ownerId, week) {
   if (rows.length) return rows;
   const prev = db.prepare('SELECT MAX(week) w FROM goals WHERE group_id=? AND user_id=? AND week<?').get(groupId, ownerId, week).w;
   if (!prev) return [];
-  const ins = db.prepare('INSERT INTO goals(group_id,user_id,week,title,target,points,sort) VALUES(?,?,?,?,?,?,?)');
+  const ins = db.prepare('INSERT INTO goals(group_id,user_id,week,title,target,points,sort,mode) VALUES(?,?,?,?,?,?,?,?)');
   db.transaction(() => {
-    for (const g of db.prepare(q).all(groupId, ownerId, prev)) ins.run(groupId, ownerId, week, g.title, g.target, g.points, g.sort);
+    for (const g of db.prepare(q).all(groupId, ownerId, prev)) ins.run(groupId, ownerId, week, g.title, g.target, g.points, g.sort, g.mode || 'all');
   })();
   rows = db.prepare(q).all(groupId, ownerId, week);
   return rows;
@@ -392,7 +392,9 @@ app.get('/api/state', auth, (req, res) => {
   // `push` = this member has notifications turned on for at least one device, so the group can see who still needs to.
   const users = db.prepare('SELECT id,name,is_admin,cashapp,venmo,zelle, EXISTS(SELECT 1 FROM push_subs p WHERE p.user_id=users.id) AS push FROM users WHERE group_id=? AND active=1 ORDER BY id').all(gid);
 
-  const feed = db.prepare('SELECT * FROM checkins WHERE group_id=? ORDER BY id DESC LIMIT 60').all(gid).map((c) => ({
+  const withReactions = (c) => ({ ...c, reactions: db.prepare('SELECT emoji, user_id FROM reactions WHERE checkin_id=?').all(c.id) });
+  const food = db.prepare("SELECT * FROM checkins WHERE group_id=? AND kind='food' ORDER BY id DESC LIMIT 60").all(gid).map(withReactions);
+  const feed = db.prepare("SELECT * FROM checkins WHERE group_id=? AND kind<>'food' ORDER BY id DESC LIMIT 60").all(gid).map((c) => ({
     ...c,
     reactions: db.prepare('SELECT emoji, user_id FROM reactions WHERE checkin_id=?').all(c.id),
   }));
@@ -402,7 +404,7 @@ app.get('/api/state', auth, (req, res) => {
   const history = db.prepare('SELECT week, results_json FROM weeks WHERE group_id=? AND settled_at IS NOT NULL ORDER BY week DESC LIMIT 12').all(gid)
     .map((w) => ({ week: w.week, ...JSON.parse(w.results_json) }));
   const editWeek = editWeekFor(u);
-  const feedIds = feed.map((c) => c.id);
+  const feedIds = [...feed, ...food].map((c) => c.id);
   const comments = db.prepare(`SELECT * FROM comments WHERE group_id=? AND ((checkin_id IS NULL AND week=?)${feedIds.length ? ` OR checkin_id IN (${feedIds.map(() => '?').join(',')})` : ''}) ORDER BY id`).all(gid, week, ...feedIds);
 
   res.json({
@@ -417,6 +419,8 @@ app.get('/api/state', auth, (req, res) => {
     firstWeek: group.created_week,
     edit: { week: editWeek, isNext: editWeek !== week, goals: goalsFor(gid, u.id, editWeek), challenge: goalsFor(gid, 0, editWeek) },
     pushKey: push.publicKey,
+    food,
+    proposals: proposalsFor(gid),
     helpVideo: helpVideoVersion(),
   });
 });
@@ -520,7 +524,7 @@ app.post('/api/checkins', auth, upload.single('file'), async (req, res) => {
   const f = req.file;
   if (!f) return fail(res, 400, 'Add a photo or video');
   const u = req.user;
-  const kind = req.body.kind === 'proof' ? 'proof' : 'gym';
+  const kind = ['proof', 'food'].includes(req.body.kind) ? req.body.kind : 'gym';
   let goalId = null;
   if (kind === 'proof') {
     const g = db.prepare('SELECT * FROM goals WHERE id=? AND group_id=?').get(req.body.goal_id, u.group_id);
@@ -574,6 +578,8 @@ app.post('/api/checkins', auth, upload.single('file'), async (req, res) => {
           push.sendToUsers(others, { title: `${who.name} is locked in 🔒`, body: `${rules.daysRequired}/${rules.daysRequired} gym days done. Are you?`, url: '/#board' }).catch(() => {});
         }
       }
+    } else if (kind === 'food') {
+      push.sendToUsers(others, { title: `${who.name} logged a meal 🍽️`, body: clean(note, 100) || 'Tap to see what they ate', url: `/#food-${id}`, image: thumb ? `/media/${thumb}` : undefined }).catch(() => {});
     } else {
       push.sendToUsers(others, { title: `${who.name} posted proof`, body: clean(note, 100) || 'New bonus-goal proof', url: `/#feed-${id}` }).catch(() => {});
     }
@@ -582,7 +588,7 @@ app.post('/api/checkins', auth, upload.single('file'), async (req, res) => {
   const id = postAs(u, goalId);
   // A gym post also counts in the person's other groups, so they don't post the same photo again in each.
   const also = [];
-  if (kind === 'gym' && u.crosspost) {
+  if ((kind === 'gym' || kind === 'food') && u.crosspost) {
     for (const sib of siblingsOf(u)) {
       postAs(sib, null);
       const g = db.prepare('SELECT name FROM groups WHERE id=?').get(sib.group_id);
@@ -672,46 +678,153 @@ function goalInput(body) {
   const title = clean(body.title, 60);
   const target = Math.max(1, Math.min(10000, parseInt(body.target, 10) || 1));
   const points = Math.max(0, Math.min(1000, parseInt(body.points, 10) || 0));
-  return title ? { title, target, points } : null;
+  const mode = body.mode === 'each' ? 'each' : 'all';
+  return title ? { title, target, points, mode } : null;
 }
 
-app.post('/api/goals', auth, (req, res) => {
+// ---------- goals: every change is agreed by the whole group ----------
+// Adding, changing or removing a bonus goal creates a proposal. It takes effect once every
+// other active member has agreed, and then it counts from the current week onward.
+const proposalVoters = (p) => db.prepare('SELECT id FROM users WHERE group_id=? AND active=1 AND id<>? ORDER BY id').all(p.group_id, p.created_by).map((x) => x.id);
+
+function applyProposal(p) {
+  const wk = currentWeek();
+  const weeks = [wk];
+  const next = S.addDays(wk, 7); // already copied forward for someone? keep it in step
+  if (db.prepare('SELECT 1 FROM goals WHERE group_id=? AND user_id=? AND week=?').get(p.group_id, p.owner_id, next)) weeks.push(next);
+  goalsFor(p.group_id, p.owner_id, wk); // make sure this week's goals exist before changing them
+  for (const week of weeks) {
+    if (p.action === 'add') {
+      db.prepare('INSERT INTO goals(group_id,user_id,week,title,target,points,sort,mode) VALUES(?,?,?,?,?,?,?,?)').run(p.group_id, p.owner_id, week, p.title, p.target, p.points, now(), p.mode || 'all');
+      continue;
+    }
+    const g = db.prepare('SELECT * FROM goals WHERE group_id=? AND user_id=? AND week=? AND title=?').get(p.group_id, p.owner_id, week, p.match_title);
+    if (!g) continue;
+    if (p.action === 'edit') db.prepare('UPDATE goals SET title=?, target=?, points=?, mode=? WHERE id=?').run(p.title, p.target, p.points, p.mode || 'all', g.id);
+    else { db.prepare('DELETE FROM goals WHERE id=?').run(g.id); db.prepare('DELETE FROM counters WHERE goal_id=?').run(g.id); }
+  }
+}
+
+function describeProposal(p) {
+  if (p.action === 'remove') return `remove "${p.match_title}"`;
+  const how = p.mode === 'each' ? `${p.points} pt each, up to ${p.target} a week` : `${p.points} pts for ${p.target} a week`;
+  return p.action === 'edit' ? `change "${p.match_title}" to "${p.title}" (${how})` : `add "${p.title}" (${how})`;
+}
+
+function settleProposal(id) {
+  const p = db.prepare('SELECT * FROM proposals WHERE id=?').get(id);
+  if (!p || p.status !== 'pending') return p;
+  const votes = JSON.parse(p.votes_json || '{}');
+  const voters = proposalVoters(p);
+  let status = null;
+  if (voters.some((v) => votes[v] === 'no')) status = 'rejected';
+  else if (voters.every((v) => votes[v] === 'yes')) status = 'approved';
+  if (!status) return p;
+  if (status === 'approved') applyProposal(p);
+  db.prepare('UPDATE proposals SET status=?, resolved_at=? WHERE id=?').run(status, now(), p.id);
+  broadcast(p.group_id, 'goals');
+  const tell = [...new Set([p.created_by, p.owner_id].filter(Boolean))];
+  push.sendToUsers(tell, { title: status === 'approved' ? 'Goal agreed ✅' : 'Goal rejected', body: `Everyone ${status === 'approved' ? 'agreed' : 'did not agree'} to ${describeProposal(p)}.${status === 'approved' ? ' It counts now.' : ''}`, url: '/#today' }).catch(() => {});
+  return { ...p, status };
+}
+
+// Create a proposal as user `u`. Returns { ok, pending } or { error, code }.
+function propose(u, body) {
+  const action = ['edit', 'remove'].includes(body.action) ? body.action : 'add';
+  let owner; let matchTitle = null; let v = null;
+  if (action === 'add') {
+    owner = Number(body.ownerId);
+    if (!Number.isInteger(owner)) owner = u.id;
+    if (owner === 0 && !u.is_admin) return { code: 403, error: 'Only admins set the group challenge' };
+    if (owner !== 0 && !db.prepare('SELECT 1 FROM users WHERE id=? AND group_id=? AND active=1').get(owner, u.group_id)) return { code: 400, error: 'That person is not in this group' };
+  } else {
+    const g = db.prepare('SELECT * FROM goals WHERE id=? AND group_id=?').get(body.goalId, u.group_id);
+    if (!g) return { code: 404, error: 'Goal not found' };
+    if (g.user_id === 0 && !u.is_admin) return { code: 403, error: 'Only admins change the group challenge' };
+    owner = g.user_id; matchTitle = g.title;
+  }
+  if (action !== 'remove') {
+    v = goalInput(body);
+    if (!v) return { code: 400, error: 'Goal needs a name' };
+  }
+  const id = db.prepare('INSERT INTO proposals(group_id,owner_id,action,match_title,title,target,points,mode,created_by,created_at) VALUES(?,?,?,?,?,?,?,?,?,?)')
+    .run(u.group_id, owner, action, matchTitle, v?.title ?? null, v?.target ?? null, v?.points ?? null, v?.mode ?? null, u.id, now()).lastInsertRowid;
+  const p = db.prepare('SELECT * FROM proposals WHERE id=?').get(id);
+  const voters = proposalVoters(p);
+  if (voters.length) push.sendToUsers(voters, { title: `${u.name} proposed a goal change`, body: `${u.name} wants to ${describeProposal(p)}. Agree or reject it in the app.`, url: '/#today' }).catch(() => {});
+  const after = settleProposal(id); // approves straight away when there is nobody else to ask
+  broadcast(u.group_id, 'goals');
+  return { ok: true, pending: after.status === 'pending' };
+}
+
+function proposalsFor(groupId) {
+  const rows = [
+    ...db.prepare("SELECT * FROM proposals WHERE group_id=? AND status='pending' ORDER BY id").all(groupId),
+    ...db.prepare("SELECT * FROM proposals WHERE group_id=? AND status<>'pending' AND resolved_at>? ORDER BY resolved_at DESC LIMIT 5").all(groupId, now() - 3 * 864e5),
+  ];
+  return rows.map((p) => {
+    const votes = JSON.parse(p.votes_json || '{}');
+    return {
+      id: p.id, action: p.action, owner_id: p.owner_id, match_title: p.match_title, title: p.title, target: p.target, points: p.points, mode: p.mode,
+      created_by: p.created_by, status: p.status, votes,
+      waiting: p.status === 'pending' ? proposalVoters(p).filter((v) => !votes[v]) : [],
+    };
+  });
+}
+
+app.post('/api/proposals', auth, (req, res) => {
   const u = req.user;
-  const g = goalInput(req.body);
-  if (!g) return fail(res, 400, 'Goal needs a name');
-  const isChallenge = !!req.body.challenge;
-  if (isChallenge && !u.is_admin) return fail(res, 403, 'Only admins set the group challenge');
-  const owner = isChallenge ? 0 : u.id;
-  const week = editWeekFor(u);
-  goalsFor(u.group_id, owner, week); // materialize copy first
-  db.prepare('INSERT INTO goals(group_id,user_id,week,title,target,points,sort) VALUES(?,?,?,?,?,?,?)').run(u.group_id, owner, week, g.title, g.target, g.points, now());
+  const r = propose(u, req.body);
+  if (r.error) return fail(res, r.code, r.error);
+  // "Add it to my other groups too": only for a goal of your own.
+  const also = [];
+  if (req.body.allGroups && (req.body.action || 'add') === 'add' && Number(req.body.ownerId) === u.id) {
+    for (const sib of siblingsOf(u)) {
+      const r2 = propose(sib, { ...req.body, ownerId: sib.id });
+      const g = db.prepare('SELECT name FROM groups WHERE id=?').get(sib.group_id);
+      if (!r2.error && g) also.push(g.name);
+    }
+  }
+  res.json({ ...r, also });
+});
+
+app.post('/api/proposals/:id/vote', auth, (req, res) => {
+  const u = req.user;
+  const p = db.prepare('SELECT * FROM proposals WHERE id=? AND group_id=?').get(req.params.id, u.group_id);
+  if (!p) return fail(res, 404, 'Not found');
+  if (p.status !== 'pending') return fail(res, 400, 'That one is already decided');
+  if (p.created_by === u.id) return fail(res, 400, 'You proposed this one. The others decide.');
+  const votes = JSON.parse(p.votes_json || '{}');
+  votes[u.id] = req.body.yes ? 'yes' : 'no';
+  db.prepare('UPDATE proposals SET votes_json=? WHERE id=?').run(JSON.stringify(votes), p.id);
+  const after = settleProposal(p.id);
+  broadcast(u.group_id, 'goals');
+  res.json({ ok: true, status: after.status });
+});
+
+app.delete('/api/proposals/:id', auth, (req, res) => {
+  const u = req.user;
+  const p = db.prepare('SELECT * FROM proposals WHERE id=? AND group_id=?').get(req.params.id, u.group_id);
+  if (!p) return fail(res, 404, 'Not found');
+  if (p.created_by !== u.id) return fail(res, 403, 'Only the person who proposed it can withdraw it');
+  if (p.status !== 'pending') return fail(res, 400, 'That one is already decided');
+  db.prepare("UPDATE proposals SET status='withdrawn', resolved_at=? WHERE id=?").run(now(), p.id);
   broadcast(u.group_id, 'goals');
   res.json({ ok: true });
 });
 
-function editableGoal(req, res) {
-  const u = req.user;
-  const g = db.prepare('SELECT * FROM goals WHERE id=? AND group_id=?').get(req.params.id, u.group_id);
-  if (!g || !(g.user_id === u.id || (g.user_id === 0 && u.is_admin))) { fail(res, 404, 'Goal not found'); return null; }
-  if (g.week !== editWeekFor(u)) { fail(res, 400, 'Goals are locked for this week'); return null; }
-  return g;
-}
-
-app.put('/api/goals/:id', auth, (req, res) => {
-  const g = editableGoal(req, res); if (!g) return;
-  const v = goalInput(req.body);
-  if (!v) return fail(res, 400, 'Goal needs a name');
-  db.prepare('UPDATE goals SET title=?, target=?, points=? WHERE id=?').run(v.title, v.target, v.points, g.id);
-  broadcast(g.group_id, 'goals');
-  res.json({ ok: true });
+// The older goal routes now go through the same agreement step, so an out-of-date app can't skip it.
+app.post('/api/goals', auth, (req, res) => {
+  const r = propose(req.user, { ...req.body, action: 'add', ownerId: req.body.challenge ? 0 : req.user.id });
+  return r.error ? fail(res, r.code, r.error) : res.json(r);
 });
-
+app.put('/api/goals/:id', auth, (req, res) => {
+  const r = propose(req.user, { ...req.body, action: 'edit', goalId: req.params.id });
+  return r.error ? fail(res, r.code, r.error) : res.json(r);
+});
 app.delete('/api/goals/:id', auth, (req, res) => {
-  const g = editableGoal(req, res); if (!g) return;
-  db.prepare('DELETE FROM goals WHERE id=?').run(g.id);
-  db.prepare('DELETE FROM counters WHERE goal_id=?').run(g.id);
-  broadcast(g.group_id, 'goals');
-  res.json({ ok: true });
+  const r = propose(req.user, { action: 'remove', goalId: req.params.id });
+  return r.error ? fail(res, r.code, r.error) : res.json(r);
 });
 
 // ---------- profile & group admin ----------
@@ -912,6 +1025,16 @@ function remind(title, bodyFn) {
   }
 }
 
+// Midweek: tell everyone how far ahead or behind they are.
+function remindStandings() {
+  const wk = currentWeek();
+  const left = 7 - S.dayOfWeek(today());
+  for (const g of db.prepare('SELECT id FROM groups').all()) {
+    const { stats, rules } = weekStats(g.id, wk);
+    for (const m of R.standingMessages(stats, rules, left)) push.sendToUsers([m.userId], { title: m.title, body: m.body, url: '/#board' }).catch(() => {});
+  }
+}
+
 // Once a day: remind people who owe, and people who need to confirm a payment.
 function remindDebts() {
   const rows = db.prepare("SELECT * FROM ledger WHERE status='open'").all();
@@ -931,6 +1054,7 @@ if (require.main === module) {
   runSettlements();
   setTimeout(sendAnnouncementOnce, 45 * 1000); // after a deploy's health check, so a rolled-back release stays quiet
   cron.schedule('0 10 * * *', remindDebts, { timezone: TZ });
+  cron.schedule('0 12 * * 3,5', remindStandings, { timezone: TZ }); // Wednesday and Friday at noon
   cron.schedule('*/5 * * * *', runSettlements, { timezone: TZ });
   cron.schedule('0 19 * * *', () => remind('No gym yet today', (s, need, left) => (need > left
     ? `You're at ${s.gymDays} — the math says you can't make it this week. Go anyway.`
@@ -939,4 +1063,4 @@ if (require.main === module) {
   app.listen(PORT, process.env.HOST || '0.0.0.0', () => console.log(`Lock In running on :${PORT}`));
 }
 
-module.exports = { app, runSettlements, settleWeekIfDue, remindDebts, sendAnnouncementOnce };
+module.exports = { app, runSettlements, settleWeekIfDue, remindDebts, remindStandings, sendAnnouncementOnce };

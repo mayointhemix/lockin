@@ -8,7 +8,7 @@ const EMOJI = ['🔥', '💪', '👏', '😂', '🤨'];
 
 // Full-screen photo with an obvious way back. (A plain link used to open the picture on its own
 // page, and the installed app has no back button, so people got stuck there.)
-function PhotoViewer({ src, onClose }) {
+export function PhotoViewer({ src, onClose }) {
   useEffect(() => {
     const onKey = (e) => { if (e.key === 'Escape') onClose(); };
     window.addEventListener('keydown', onKey);
@@ -22,7 +22,7 @@ function PhotoViewer({ src, onClose }) {
   );
 }
 
-function PostCard({ c, onOpen }) {
+export function PostCard({ c, onOpen, idPrefix = 'feed' }) {
   const { S, act, ask, nameOf } = useApp();
   const isVid = c.mime.startsWith('video/');
   const goal = c.kind === 'proof' ? S.stats.flatMap((s) => [...s.goals, ...s.challenge]).find((g) => g.id === c.goal_id) : null;
@@ -41,8 +41,8 @@ function PostCard({ c, onOpen }) {
   const resolve = (action) => act(() => post(`/api/checkins/${c.id}/resolve`, { action }), 'Done');
 
   return (
-    <article className="card post" id={`feed-${c.id}`}>
-      <div className="post-head"><b>{nameOf(c.user_id)}</b><span className="pill">{c.kind === 'gym' ? 'Gym' : (goal?.title || 'Bonus proof')}</span><span className="muted small when">{fmtTime(c.created_at)}</span></div>
+    <article className="card post" id={`${idPrefix}-${c.id}`}>
+      <div className="post-head"><b>{nameOf(c.user_id)}</b><span className="pill">{c.kind === 'gym' ? 'Gym' : c.kind === 'food' ? 'Meal' : (goal?.title || 'Bonus proof')}</span><span className="muted small when">{fmtTime(c.created_at)}</span></div>
       <div className="media">
         {isVid
           ? <video src={media(c.file)} controls playsInline preload="metadata" />
