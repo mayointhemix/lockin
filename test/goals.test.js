@@ -30,7 +30,7 @@ function client() {
     return { status: r.status, data: await r.json().catch(() => ({})) };
   };
 }
-const photo = (kind) => { const f = new FormData(); f.append('kind', kind); f.append('note', 'x'); f.append('file', new Blob(['img'], { type: 'image/jpeg' }), 'p.jpg'); return f; };
+const photo = (kind, goalId) => { const f = new FormData(); f.append('kind', kind); if (goalId) f.append('goal_id', String(goalId)); f.append('note', 'x'); f.append('file', new Blob(['img'], { type: 'image/jpeg' }), 'p.jpg'); return f; };
 const shared = {}; // the tests below run in order against one server and build on each other
 const statsOf = async (c, name) => (await c('GET', '/api/state')).data.stats.find((s) => s.name === name);
 
@@ -67,10 +67,19 @@ test('a goal only counts once everyone else in the group has agreed', async () =
   assert.equal(dGoals.length, 1);
   assert.equal(dGoals[0].mode, 'each');
 
-  // Each action is worth a point.
-  await dakota('POST', `/api/counters/${dGoals[0].id}`, { delta: 1 });
-  await dakota('POST', `/api/counters/${dGoals[0].id}`, { delta: 1 });
+  // Tapping a counter no longer works: an action only counts with proof.
+  assert.equal((await dakota('POST', `/api/counters/${dGoals[0].id}`, { delta: 1 })).status, 400);
+  assert.equal((await statsOf(dakota, 'Dakota')).points, 0);
+  // Each proof post is worth a point.
+  const proof1 = await dakota('POST', '/api/checkins', photo('proof', dGoals[0].id));
+  await dakota('POST', '/api/checkins', photo('proof', dGoals[0].id));
   assert.equal((await statsOf(dakota, 'Dakota')).points, 2);
+  // Deleting a proof takes the point back.
+  assert.equal((await dakota('DELETE', `/api/checkins/${proof1.data.id}`)).status, 200);
+  assert.equal((await statsOf(dakota, 'Dakota')).points, 1);
+  // Nobody can post proof for someone else's goal.
+  assert.equal((await mayo('POST', '/api/checkins', photo('proof', dGoals[0].id))).status, 400);
+  assert.equal((await statsOf(dakota, 'Dakota')).points, 1);
 
   // With three people, one "yes" is not enough, and one "no" rejects it.
   await third('POST', '/api/join', { name: 'Jay', pin: '5555', code: g.code });
@@ -182,4 +191,27 @@ test('launch-day goals are approved once; later proposals still need agreement',
   assert.equal(r.data.pending, true);
   assert.equal(approveLaunchGoalsOnce(Date.now() + 1000), 0);
   assert.ok(!(await statsOf(mayo, 'Mayo')).goals.some((g) => g.title === 'Later goal'));
+});
+
+test('proof for your own goal also counts for the same goal in your other groups', async () => {
+  const a = client();
+  await a('POST', '/api/login', { name: 'Mayo', pin: '1234', code: shared.codeA });
+  const me = (await a('GET', '/api/state')).data.me;
+  // The same goal in both groups: agreed in the first by launch approval above, alone in the second.
+  const inA = (await statsOf(a, 'Mayo')).goals.find((g) => g.title === 'Go live');
+  const b = client();
+  await b('POST', '/api/login', { name: 'Mayo', pin: '1234', code: shared.codeA });
+  await b('POST', '/api/accounts/restore');
+  const sA = (await b('GET', '/api/accounts')).data.find((x) => x.group === 'Mayo solo');
+  await b('POST', '/api/accounts/switch', { token: sA.token });
+  const meB = (await b('GET', '/api/state')).data.me;
+  await b('POST', '/api/proposals', { action: 'add', ownerId: meB.id, title: 'Go live', target: 1, points: 1, mode: 'each' });
+
+  const before = (await statsOf(b, 'Mayo')).points;
+  const r = await a('POST', '/api/checkins', photo('proof', inA.id));
+  assert.deepEqual(r.data.also, ['Mayo solo']);
+  assert.equal((await statsOf(a, 'Mayo')).goals.find((g) => g.title === 'Go live').count, 1);
+  assert.equal((await statsOf(b, 'Mayo')).goals.find((g) => g.title === 'Go live').count, 1);
+  assert.equal((await statsOf(b, 'Mayo')).points, before + 1);
+  assert.ok(me.id !== meB.id);
 });

@@ -212,11 +212,11 @@ export default function App() {
     const g = proofGoal.current;
     setCam(null);
     if (!file || !g) return;
-    const note = await ask({ title: 'Add a note?', description: `Proof for “${g.title}”. The note is optional.`, input: true, placeholder: 'Optional', confirmLabel: 'Post proof' });
+    const note = await ask({ title: 'Add a note?', description: `Proof for “${g.title}”. It counts as one once posted. The note is optional.`, input: true, placeholder: 'Optional', confirmLabel: 'Post proof' });
     if (note === null) return;
     busy.current = true;
     const id = toast.loading('Uploading proof…');
-    try { await uploadCheckin({ file, kind: 'proof', goalId: g.id, note }); toast.success('Proof posted', { id }); } catch (err) { toast.error(err.message, { id }); }
+    try { const r = await uploadCheckin({ file, kind: 'proof', goalId: g.id, note }); toast.success('Proof posted. That counts.', { id, description: r.also?.length ? `Also counted in ${r.also.join(', ')}.` : undefined }); } catch (err) { toast.error(err.message, { id }); }
     busy.current = false; refresh();
   };
 

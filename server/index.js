@@ -525,11 +525,12 @@ app.post('/api/checkins', auth, upload.single('file'), async (req, res) => {
   if (!f) return fail(res, 400, 'Add a photo or video');
   const u = req.user;
   const kind = ['proof', 'food'].includes(req.body.kind) ? req.body.kind : 'gym';
-  let goalId = null;
+  let goalId = null; let proofGoal = null;
   if (kind === 'proof') {
     const g = db.prepare('SELECT * FROM goals WHERE id=? AND group_id=?').get(req.body.goal_id, u.group_id);
-    if (!g) { fs.unlink(f.path, () => {}); return fail(res, 400, 'Unknown goal'); }
-    goalId = g.id;
+    if (!g || (g.user_id !== u.id && g.user_id !== 0)) { fs.unlink(f.path, () => {}); return fail(res, 400, 'Unknown goal'); }
+    if (g.week !== currentWeek()) { fs.unlink(f.path, () => {}); return fail(res, 400, 'That week is over'); }
+    goalId = g.id; proofGoal = g;
   }
   const base = crypto.randomBytes(12).toString('hex');
   let file; let thumb = null; let mime = f.mimetype;
@@ -563,6 +564,7 @@ app.post('/api/checkins', auth, upload.single('file'), async (req, res) => {
     const hadGymToday = !!db.prepare("SELECT 1 FROM checkins WHERE user_id=? AND day=? AND kind='gym' AND status='ok'").get(who.id, day);
     const id = db.prepare('INSERT INTO checkins(group_id,user_id,week,day,kind,goal_id,file,thumb,mime,note,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)')
       .run(who.group_id, who.id, week, day, kind, gId, file, thumb, mime, note, now()).lastInsertRowid;
+    if (kind === 'proof' && gId) bumpCounter(who.id, gId, 1); // a proof post is what makes a bonus action count
     broadcast(who.group_id, 'feed');
     const others = members(who.group_id, week).filter((m) => m.id !== who.id).map((m) => m.id);
     if (kind === 'gym') {
@@ -591,6 +593,16 @@ app.post('/api/checkins', auth, upload.single('file'), async (req, res) => {
   if ((kind === 'gym' || kind === 'food') && u.crosspost) {
     for (const sib of siblingsOf(u)) {
       postAs(sib, null);
+      const g = db.prepare('SELECT name FROM groups WHERE id=?').get(sib.group_id);
+      if (g) also.push(g.name);
+    }
+  }
+  // Proof for one of your own goals also counts for the same goal in your other groups.
+  if (kind === 'proof' && proofGoal.user_id === u.id && u.crosspost) {
+    for (const sib of siblingsOf(u)) {
+      const sg = db.prepare('SELECT id FROM goals WHERE group_id=? AND user_id=? AND week=? AND title=?').get(sib.group_id, sib.id, week, proofGoal.title);
+      if (!sg) continue;
+      postAs(sib, sg.id);
       const g = db.prepare('SELECT name FROM groups WHERE id=?').get(sib.group_id);
       if (g) also.push(g.name);
     }
@@ -631,6 +643,7 @@ app.delete('/api/checkins/:id', auth, (req, res) => {
   if (c.user_id !== req.user.id) return fail(res, 403, 'Not yours');
   if (c.day !== today()) return fail(res, 400, 'You can only delete today’s posts');
   db.prepare('DELETE FROM checkins WHERE id=?').run(c.id);
+  if (c.kind === 'proof' && c.goal_id) { bumpCounter(c.user_id, c.goal_id, -1); broadcast(c.group_id, 'counters'); }
   db.prepare('DELETE FROM reactions WHERE checkin_id=?').run(c.id);
   db.prepare('DELETE FROM comments WHERE checkin_id=?').run(c.id);
   for (const f of [c.file, c.thumb]) {
@@ -663,16 +676,11 @@ app.get('/media/:file', auth, (req, res) => {
 });
 
 // ---------- goals & counters ----------
-app.post('/api/counters/:goalId', auth, (req, res) => {
-  const u = req.user;
-  const g = db.prepare('SELECT * FROM goals WHERE id=? AND group_id=?').get(req.params.goalId, u.group_id);
-  if (!g || (g.user_id !== u.id && g.user_id !== 0)) return fail(res, 404, 'Goal not found');
-  if (g.week !== currentWeek()) return fail(res, 400, 'That week is over');
-  const delta = Math.max(-1, Math.min(1, Number(req.body.delta) || 0));
-  db.prepare('INSERT INTO counters(user_id,goal_id,count) VALUES(?,?,MAX(0,?)) ON CONFLICT(user_id,goal_id) DO UPDATE SET count=MAX(0,count+?)').run(u.id, g.id, delta, delta);
-  broadcast(u.group_id, 'counters');
-  res.json({ ok: true });
-});
+const bumpCounter = (userId, goalId, delta) => db.prepare('INSERT INTO counters(user_id,goal_id,count) VALUES(?,?,MAX(0,?)) ON CONFLICT(user_id,goal_id) DO UPDATE SET count=MAX(0,count+?)').run(userId, goalId, delta, delta);
+
+// Counts used to be tapped up and down by hand. Now a bonus action only counts when proof is posted,
+// so this stays only to tell an out-of-date app what to do.
+app.post('/api/counters/:goalId', auth, (req, res) => fail(res, 400, 'Post proof to count it. Close and reopen the app to update.'));
 
 function goalInput(body) {
   const title = clean(body.title, 60);
