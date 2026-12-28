@@ -48,7 +48,12 @@ function gymDaysByUser(checkins) {
 // goals: [{id, target, points}], counts: {goal_id: n}
 function pointsFor(goals, counts) {
   let pts = 0;
-  for (const g of goals) if ((counts[g.id] || 0) >= g.target) pts += g.points;
+  for (const g of goals) {
+    const n = counts[g.id] || 0;
+    // 'each': points for every one done, up to the weekly number. Otherwise all-or-nothing.
+    if (g.mode === 'each') pts += Math.min(n, g.target) * g.points;
+    else if (n >= g.target) pts += g.points;
+  }
   return pts;
 }
 

@@ -3,7 +3,7 @@ import * as Tabs from '@radix-ui/react-tabs';
 import { Toaster, toast } from 'sonner';
 import { Drawer } from 'vaul';
 import { Command } from 'cmdk';
-import { Home, Trophy, Images, HandCoins, Settings as SettingsIcon, Search, Camera, Share2, Dumbbell, ChevronsUpDown, Check, Users } from 'lucide-react';
+import { Home, Trophy, Images, HandCoins, Settings as SettingsIcon, Search, Camera, Share2, Dumbbell, ChevronsUpDown, Check, Users, Utensils } from 'lucide-react';
 import { api, post, lsGet, lsSet, TABS, uploadCheckin, formData } from './lib.js';
 import { Ctx } from './ui.jsx';
 import { CreateGroup, AuthScreen } from './Auth.jsx';
@@ -13,9 +13,10 @@ import Feed from './Feed.jsx';
 import Ledger from './Ledger.jsx';
 import Settings from './Settings.jsx';
 import CameraSheet from './Camera.jsx';
+import Food from './Food.jsx';
 
 const NAV = [
-  { group: 'This week', items: [{ id: 'today', label: 'Home', icon: Home }, { id: 'board', label: 'Board', icon: Trophy }, { id: 'feed', label: 'Feed', icon: Images }] },
+  { group: 'This week', items: [{ id: 'today', label: 'Home', icon: Home }, { id: 'board', label: 'Board', icon: Trophy }, { id: 'feed', label: 'Feed', icon: Images }, { id: 'food', label: 'Food', icon: Utensils }] },
   { group: 'Money', items: [{ id: 'ledger', label: 'Owed', icon: HandCoins }] },
   { group: 'Setup', items: [{ id: 'settings', label: 'Settings', icon: SettingsIcon }] },
 ];
@@ -71,7 +72,8 @@ export default function App() {
   const [gym, setGym] = useState(null); // { file, preview }
   const [gymNote, setGymNote] = useState('');
   const [progress, setProgress] = useState(null);
-  const [cam, setCam] = useState(null); // { mode: 'gym' } | { mode: 'proof', goal }
+  const [cam, setCam] = useState(null); // { mode: 'gym' | 'food' } | { mode: 'proof', goal }
+  const [postKind, setPostKind] = useState('gym'); // what the photo being posted is: 'gym' or 'food'
   const [accounts, setAccounts] = useState([]); // this person's groups on this device
   const [groupsOpen, setGroupsOpen] = useState(false);
 
@@ -183,7 +185,8 @@ export default function App() {
   // ---- uploads ----
   // Posts come from the live in-app camera. The hidden inputs below are phone-only fallbacks that
   // open the phone's own camera (capture), never the camera roll.
-  const pickGym = () => setCam({ mode: 'gym' });
+  const pickGym = () => { setPostKind('gym'); setCam({ mode: 'gym' }); };
+  const pickFood = () => { setPostKind('food'); setCam({ mode: 'food' }); };
   const gotGym = (file) => {
     if (!file) return;
     setGym((old) => { if (old?.preview) URL.revokeObjectURL(old.preview); return { file, preview: file.type.startsWith('image/') ? URL.createObjectURL(file) : null }; });
@@ -194,12 +197,13 @@ export default function App() {
   const sendGym = async () => {
     busy.current = true; setProgress(0);
     try {
-      const r = await uploadCheckin({ file: gym.file, kind: 'gym', note: gymNote, onProgress: setProgress });
+      const r = await uploadCheckin({ file: gym.file, kind: postKind, note: gymNote, onProgress: setProgress });
       busy.current = false;
       if (gym.preview) URL.revokeObjectURL(gym.preview);
       setGym(null); setProgress(null);
-      toast.success('Logged. That counts.', r.also?.length ? { description: `Also posted to ${r.also.join(', ')}.` } : undefined);
-      setView(null); go('today'); refresh();
+      toast.success(postKind === 'food' ? 'Meal logged.' : 'Logged. That counts.', r.also?.length ? { description: `Also posted to ${r.also.join(', ')}.` } : undefined);
+      if (postKind === 'food') go('food'); else { setView(null); go('today'); }
+      refresh();
     } catch (err) { busy.current = false; setProgress(null); toast.error(err.message); }
   };
   const pickProof = (g) => { proofGoal.current = g; setCam({ mode: 'proof', goal: g }); };
@@ -244,7 +248,7 @@ export default function App() {
   const ctx = useMemo(() => {
     if (!S) return null;
     return {
-      S, W, viewWeek, setViewWeek, act, refresh, ask, go, boot, pickGym, pickProof, shareInvite, openGroups: () => setGroupsOpen(true),
+      S, W, viewWeek, setViewWeek, act, refresh, ask, go, boot, pickGym, pickFood, pickProof, shareInvite, openGroups: () => setGroupsOpen(true),
       nameOf: (id) => S.users.find((u) => u.id === id)?.name || 'Former member',
       userOf: (id) => S.users.find((u) => u.id === id) || {},
     };
@@ -274,7 +278,7 @@ export default function App() {
   const initials = S.me.name.slice(0, 2).toUpperCase();
 
   const screen = {
-    today: <Today personId={shown} />, board: <Board />, feed: <Feed />, ledger: <Ledger />, settings: <Settings />,
+    today: <Today personId={shown} />, board: <Board />, feed: <Feed />, food: <Food />, ledger: <Ledger />, settings: <Settings />,
   }[tab];
 
   return (
@@ -327,10 +331,10 @@ export default function App() {
 
         {cam ? (
           <CameraSheet
-            title={cam.mode === 'gym' ? 'Log today’s gym' : `Proof: ${cam.goal.title}`}
+            title={cam.mode === 'gym' ? 'Log today’s gym' : cam.mode === 'food' ? 'Log a meal' : `Proof: ${cam.goal.title}`}
             who={S.me.name}
-            onPhoto={cam.mode === 'gym' ? gotGym : gotProof}
-            onNativePhoto={() => (cam.mode === 'gym' ? gymInput : proofInput).current?.click()}
+            onPhoto={cam.mode === 'proof' ? gotProof : gotGym}
+            onNativePhoto={() => (cam.mode === 'proof' ? proofInput : gymInput).current?.click()}
             onNativeVideo={() => videoInput.current?.click()}
             onClose={() => setCam(null)}
           />
@@ -342,14 +346,14 @@ export default function App() {
             <Drawer.Content className="dw">
               <div className="dw-inner">
                 <div className="dw-handle" aria-hidden="true" />
-                <Drawer.Title className="dw-title">Log today’s gym</Drawer.Title>
-                <Drawer.Description className="muted small">Only today counts. No backdating.{S.me.crosspost && S.me.otherGroups.length ? ` This also posts to ${S.me.otherGroups.join(', ')}.` : ''}</Drawer.Description>
-                {gym?.preview ? <img className="dw-media" src={gym.preview} alt="Your gym photo" /> : <div className="dw-file"><Camera size={18} aria-hidden="true" />{gym?.file.name}</div>}
+                <Drawer.Title className="dw-title">{postKind === 'food' ? 'Log a meal' : 'Log today’s gym'}</Drawer.Title>
+                <Drawer.Description className="muted small">{postKind === 'food' ? 'Goes in Food, not the gym feed.' : 'Only today counts. No backdating.'}{S.me.crosspost && S.me.otherGroups.length ? ` This also posts to ${S.me.otherGroups.join(', ')}.` : ''}</Drawer.Description>
+                {gym?.preview ? <img className="dw-media" src={gym.preview} alt="Your photo" /> : <div className="dw-file"><Camera size={18} aria-hidden="true" />{gym?.file.name}</div>}
                 <label htmlFor="gym-note">Note (optional)</label>
-                <input id="gym-note" value={gymNote} onChange={(e) => setGymNote(e.target.value)} placeholder="Leg day. Hated it." maxLength={280} />
+                <input id="gym-note" value={gymNote} onChange={(e) => setGymNote(e.target.value)} placeholder={postKind === 'food' ? 'What was it?' : 'Leg day. Hated it.'} maxLength={280} />
                 {progress !== null ? <div className="bar"><i style={{ width: `${Math.round(progress * 100)}%` }} /></div> : null}
                 <div className="btns end">
-                  <button className="btn" onClick={pickGym} disabled={progress !== null}>Retake</button>
+                  <button className="btn" onClick={postKind === 'food' ? pickFood : pickGym} disabled={progress !== null}>Retake</button>
                   <button className="btn primary" onClick={sendGym} disabled={progress !== null}>{progress !== null ? 'Posting…' : 'Post'}</button>
                 </div>
               </div>

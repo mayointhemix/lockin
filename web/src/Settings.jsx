@@ -1,27 +1,8 @@
 import React, { useRef, useState } from 'react';
 import { toast } from 'sonner';
 import { del, enablePush, fmtDay, formData, isIOS, isStandalone, post, put, stakesLine, uploadHelpVideo } from './lib.js';
-import { useApp, NewGoalForm, HelpVideo } from './ui.jsx';
-
-function GoalEditor({ list, isChallenge }) {
-  const { act, ask } = useApp();
-  const remove = async (g) => { if (await ask({ title: 'Remove this goal?', description: g.title, confirmLabel: 'Remove', danger: true })) act(() => del(`/api/goals/${g.id}`), 'Removed'); };
-  return (
-    <>
-      {list.map((g) => (
-        <form className="stack edit" key={`${g.id}-${g.title}-${g.target}-${g.points}`} onSubmit={(ev) => { ev.preventDefault(); act(() => put(`/api/goals/${g.id}`, formData(ev.currentTarget)), 'Saved'); }}>
-          <input name="title" defaultValue={g.title} maxLength={60} aria-label="Goal name" required />
-          <div className="grid2">
-            <label>Target<input name="target" type="number" min="1" defaultValue={g.target} inputMode="numeric" /></label>
-            <label>Points<input name="points" type="number" min="0" defaultValue={g.points} inputMode="numeric" /></label>
-          </div>
-          <div className="card-head"><button type="button" className="btn ghost small danger" onClick={() => remove(g)}>Remove</button><button className="btn small">Save</button></div>
-        </form>
-      ))}
-      <details open={!list.length}><summary>Add {isChallenge ? 'a challenge' : 'a goal'}</summary><NewGoalForm isChallenge={isChallenge} /></details>
-    </>
-  );
-}
+import { useApp, HelpVideo } from './ui.jsx';
+import { GoalManager, Proposals } from './Goals.jsx';
 
 // Admin only: the how-to video new members see on the join screen and the setup card.
 function SetupVideoCard() {
@@ -55,6 +36,9 @@ export default function Settings() {
   const { S, act, ask, refresh, shareInvite, openGroups } = useApp();
   const r = S.group.rules;
   const E = S.edit;
+  const mine = S.stats.find((x) => x.id === S.me.id);
+  const myGoals = mine?.goals || [];
+  const challengeGoals = mine?.challenge || [];
   const invite = `${window.location.origin}/join/${S.group.invite_code}`;
   const needHomeScreen = isIOS() && !isStandalone();
   const noPush = S.users.filter((u) => !u.push);
@@ -119,12 +103,12 @@ export default function Settings() {
         </section>
       </div>
 
+      <Proposals />
+
       <section className="card">
         <div><p className="eyebrow">My bonus goals</p><h2>What earns you points</h2></div>
-        {E.isNext
-          ? <div className="notice">This week’s goals are locked (they lock Tuesday 12am ET). Changes below start <b>next week ({fmtDay(E.week)})</b>.</div>
-          : <p className="muted small">You can edit this week’s goals until Tuesday 12am ET. After that, edits apply to next week.</p>}
-        <GoalEditor list={E.goals} isChallenge={false} />
+        <p className="muted small">Adding, changing or removing a goal is a proposal. It counts once everyone else in {S.group.name} agrees, and then it carries on every week.</p>
+        <GoalManager list={myGoals} />
       </section>
 
       <div className="two">
@@ -170,8 +154,8 @@ export default function Settings() {
 
           <section className="card">
             <div><p className="eyebrow">Group challenge</p><h2>Same for everyone</h2></div>
-            <p className="muted small">Each person earns the points when they hit it.</p>
-            <GoalEditor list={E.challenge} isChallenge />
+            <p className="muted small">Each person earns the points for it. To add one, choose “Everyone (group challenge)” in the goal form above.</p>
+            <GoalManager list={challengeGoals} />
           </section>
 
           <div className="two">

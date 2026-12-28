@@ -2,7 +2,8 @@ import React, { useState } from 'react';
 import NumberFlow from '@number-flow/react';
 import { Camera, Dumbbell, Target, Trophy, Wallet, Crown } from 'lucide-react';
 import { fmtDay, formData, greeting, isOverdue, lsGet, lsSet, money, put, stakesLine } from './lib.js';
-import { useApp, Stat, DayStrip, GoalRow, NewGoalForm, Money } from './ui.jsx';
+import { useApp, Stat, DayStrip, GoalRow, Money } from './ui.jsx';
+import { GoalForm, Proposals } from './Goals.jsx';
 import SetupCard from './Setup.jsx';
 
 function ResultCard() {
@@ -130,6 +131,7 @@ export default function Today({ personId }) {
 
       {isMe ? <WhatsNew /> : null}
       {isMe ? <SetupCard /> : null}
+      {isMe ? <Proposals /> : null}
       {isMe ? <PayDetailsCard /> : null}
       {isMe ? <MoneyPrompts /> : null}
       {isMe ? <ResultCard /> : null}
@@ -156,12 +158,12 @@ export default function Today({ personId }) {
         <p className="muted small">{moneyOn ? `Hit ${r.daysRequired} gym days to be eligible. Most points wins the ${money(r.potCents)} pot.` : 'Hit your gym days to be eligible. Most points wins.'}</p>
         {m.goals.length
           ? <div className="goals">{m.goals.map((g) => <GoalRow key={g.id} g={g} mine={isMe} onProof={pickProof} />)}</div>
-          : <p className="muted">{isMe ? 'No bonus goals yet. Add your own below. Each one earns points when you hit its target.' : 'No bonus goals this week.'}</p>}
+          : <p className="muted">{isMe ? 'No bonus goals yet. Add one below. It counts once everyone in the group agrees.' : 'No bonus goals this week.'}</p>}
         {isMe ? (
           <details open={!m.goals.length}>
             <summary>Add a bonus goal</summary>
-            <NewGoalForm isChallenge={false} />
-            <p className="muted small">{S.edit.isNext ? 'This week’s goals are locked, so a new goal starts next Monday.' : 'You can add or change this week’s goals until Tuesday 12am ET.'} Edit or remove goals in <a href="#settings">Settings</a>.</p>
+            <GoalForm />
+            <p className="muted small">Change or remove goals in <a href="#settings">Settings</a>.</p>
           </details>
         ) : null}
       </section>

@@ -62,4 +62,31 @@ function payDetailReminders(rows, usersById) {
   return out;
 }
 
-module.exports = { debtReminders, payDetailReminders, hasPayDetails, daysOpen, OVERDUE_DAYS, money };
+const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
+
+/**
+ * Midweek "where you stand" messages, one per member, compared with their closest rival.
+ * stats: [{ id, name, gymDays, points }], rules: { daysRequired }, daysLeft: days left this week incl. today
+ */
+function standingMessages(stats, rules, daysLeft) {
+  if (stats.length < 2) return [];
+  return stats.map((me) => {
+    const rival = stats.filter((s) => s.id !== me.id).sort((a, b) => b.gymDays - a.gymDays || b.points - a.points)[0];
+    const dd = me.gymDays - rival.gymDays;
+    const dp = me.points - rival.points;
+    const gap = [dd ? plural(Math.abs(dd), 'gym day') : '', dp ? plural(Math.abs(dp), 'point') : ''].filter(Boolean).join(' and ');
+    let title; let line;
+    if (!dd && !dp) { title = 'Dead even'; line = `You and ${rival.name} are dead even.`; }
+    else if (dd >= 0 && dp >= 0) { title = 'You’re ahead'; line = `You’re ${gap} ahead of ${rival.name}. Don’t let up.`; }
+    else if (dd <= 0 && dp <= 0) { title = 'You’re behind'; line = `You’re ${gap} behind ${rival.name}.`; }
+    else if (dd > 0) { title = 'Split decision'; line = `You’re ${plural(dd, 'gym day')} ahead of ${rival.name} but ${plural(-dp, 'point')} behind.`; }
+    else { title = 'Split decision'; line = `You’re ${plural(dp, 'point')} ahead of ${rival.name} but ${plural(-dd, 'gym day')} behind.`; }
+    const need = Math.max(0, rules.daysRequired - me.gymDays);
+    const gym = need === 0 ? 'Your gym days are done.'
+      : need > daysLeft ? `You can’t reach ${rules.daysRequired} gym days this week any more.`
+        : `${plural(need, 'more gym day')} needed, ${plural(daysLeft, 'day')} left.`;
+    return { userId: me.id, title, body: `${line} ${gym} Lock the fuck in.` };
+  });
+}
+
+module.exports = { debtReminders, payDetailReminders, standingMessages, hasPayDetails, daysOpen, OVERDUE_DAYS, money };

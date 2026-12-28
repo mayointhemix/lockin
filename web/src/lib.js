@@ -1,6 +1,6 @@
 // Shared helpers: API calls, formatting, local storage.
 export const DOW = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
-export const TABS = ['today', 'board', 'feed', 'ledger', 'settings'];
+export const TABS = ['today', 'board', 'feed', 'food', 'ledger', 'settings'];
 
 export async function api(path, opts = {}) {
   const o = { method: 'GET', headers: {}, ...opts };
