@@ -6,7 +6,7 @@ const os = require('node:os');
 const path = require('node:path');
 
 process.env.DATA_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'lockin-test-'));
-const { app } = require('../server/index');
+const { app, approveLaunchGoalsOnce } = require('../server/index');
 const { pointsFor } = require('../server/settlement');
 const { standingMessages } = require('../server/reminders');
 
@@ -161,4 +161,25 @@ test('midweek standings: ahead, behind, even and mixed', () => {
   assert.match(mixed[0].body, /^You’re 1 gym day ahead of B but 5 points behind\. You can’t reach 5 gym days this week any more\./);
 
   assert.deepEqual(standingMessages([{ id: 1, name: 'A', gymDays: 0, points: 0 }], rules, 3), []);
+});
+
+test('launch-day goals are approved once; later proposals still need agreement', async () => {
+  const mayo = client(); const dakota = client();
+  await mayo('POST', '/api/login', { name: 'Mayo', pin: '1234', code: shared.codeA });
+  await dakota('POST', '/api/login', { name: 'Dakota', pin: '9999', code: shared.codeA });
+  const me = (await mayo('GET', '/api/state')).data.me;
+  const before = (await statsOf(mayo, 'Mayo')).goals.length;
+  const waiting = (await mayo('GET', '/api/state')).data.proposals.filter((p) => p.status === 'pending').length;
+  await mayo('POST', '/api/proposals', { action: 'add', ownerId: me.id, title: 'Go live', target: 1, points: 1, mode: 'each' });
+  assert.ok(approveLaunchGoalsOnce(Date.now() + 1000) >= waiting + 1);
+  const goals = (await statsOf(mayo, 'Mayo')).goals;
+  assert.ok(goals.some((g) => g.title === 'Go live' && g.mode === 'each'));
+  assert.ok(goals.length > before);
+  assert.equal((await mayo('GET', '/api/state')).data.proposals.filter((p) => p.status === 'pending').length, 0);
+
+  // It never runs twice, and new proposals wait for agreement again.
+  const r = await mayo('POST', '/api/proposals', { action: 'add', ownerId: me.id, title: 'Later goal', target: 1, points: 1, mode: 'each' });
+  assert.equal(r.data.pending, true);
+  assert.equal(approveLaunchGoalsOnce(Date.now() + 1000), 0);
+  assert.ok(!(await statsOf(mayo, 'Mayo')).goals.some((g) => g.title === 'Later goal'));
 });

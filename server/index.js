@@ -757,6 +757,22 @@ function propose(u, body) {
   return { ok: true, pending: after.status === 'pending' };
 }
 
+// One time only: the owner entered the first set of goals on launch day (Dec 27, 2026) and asked for
+// those to count without the agreement step. Anything proposed after the cutoff needs agreement as usual.
+const LAUNCH_GOALS_CUTOFF = 1798420009000;
+function approveLaunchGoalsOnce(cutoff = LAUNCH_GOALS_CUTOFF) {
+  if (getSetting('launch_goals_approved')) return 0;
+  setSetting('launch_goals_approved', String(now()));
+  const rows = db.prepare("SELECT * FROM proposals WHERE status='pending' AND created_at<? ORDER BY id").all(cutoff);
+  db.transaction(() => {
+    for (const p of rows) {
+      applyProposal(p);
+      db.prepare("UPDATE proposals SET status='approved', resolved_at=? WHERE id=?").run(now(), p.id);
+    }
+  })();
+  return rows.length;
+}
+
 function proposalsFor(groupId) {
   const rows = [
     ...db.prepare("SELECT * FROM proposals WHERE group_id=? AND status='pending' ORDER BY id").all(groupId),
@@ -1052,6 +1068,7 @@ function remindDebts() {
 
 if (require.main === module) {
   runSettlements();
+  approveLaunchGoalsOnce();
   setTimeout(sendAnnouncementOnce, 45 * 1000); // after a deploy's health check, so a rolled-back release stays quiet
   cron.schedule('0 10 * * *', remindDebts, { timezone: TZ });
   cron.schedule('0 12 * * 3,5', remindStandings, { timezone: TZ }); // Wednesday and Friday at noon
@@ -1063,4 +1080,4 @@ if (require.main === module) {
   app.listen(PORT, process.env.HOST || '0.0.0.0', () => console.log(`Lock In running on :${PORT}`));
 }
 
-module.exports = { app, runSettlements, settleWeekIfDue, remindDebts, remindStandings, sendAnnouncementOnce };
+module.exports = { app, runSettlements, settleWeekIfDue, remindDebts, remindStandings, sendAnnouncementOnce, approveLaunchGoalsOnce };
