@@ -1,7 +1,7 @@
 // Small shared pieces used by every screen.
 import React, { createContext, useContext } from 'react';
 import NumberFlow from '@number-flow/react';
-import { Check, Minus, Plus, Camera, Play, Flag } from 'lucide-react';
+import { Check, Camera, Play, Flag } from 'lucide-react';
 import { DOW, post, media } from './lib.js';
 
 export const Ctx = createContext(null);
@@ -41,11 +41,9 @@ export function DayStrip({ days }) {
 }
 
 export function GoalRow({ g, mine, onProof }) {
-  const { act } = useApp();
   const each = g.mode === 'each';
   const done = g.count >= g.target;
   const earned = each ? Math.min(g.count, g.target) * g.points : (done ? g.points : 0);
-  const inc = (delta) => act(() => post(`/api/counters/${g.id}`, { delta }));
   return (
     <div className="goal">
       <div className="goal-head">
@@ -58,9 +56,8 @@ export function GoalRow({ g, mine, onProof }) {
       <div className={`bar ${done ? 'done' : ''}`}><i style={{ width: `${Math.min(100, (g.count / g.target) * 100)}%` }} /></div>
       {mine ? (
         <div className="goal-actions">
-          <button className="btn ghost small" onClick={() => onProof(g)}><Camera size={14} aria-hidden="true" />Add proof</button>
-          <button className="round" onClick={() => inc(-1)} aria-label={`One less: ${g.title}`}><Minus size={15} /></button>
-          <button className="round primary" onClick={() => inc(1)} aria-label={`One more: ${g.title}`}><Plus size={15} /></button>
+          <span className="muted small">Each proof photo counts as one.</span>
+          <button className="btn primary small" onClick={() => onProof(g)} aria-label={`Add proof: ${g.title}`}><Camera size={14} aria-hidden="true" />Add proof</button>
         </div>
       ) : null}
     </div>

@@ -80,7 +80,6 @@ async function postPhoto(c, fields) {
   let state = await tasha.get('/api/state');
   const idOf = (name) => state.users.find((u) => u.name === name).id;
   const tashaGoal = state.stats.find((s) => s.name === 'Tasha').goals[0];
-  await tasha.post(`/api/counters/${tashaGoal.id}`, { delta: 1 });
 
   const first = await postPhoto(tasha, { kind: 'gym', note: 'Legs. Stairs are a problem now.' });
   await postPhoto(jay, { kind: 'gym', note: '' });
