@@ -62,6 +62,11 @@ CREATE TABLE IF NOT EXISTS push_subs (endpoint TEXT PRIMARY KEY, user_id INTEGER
 const hasCol = (table, col) => db.prepare(`PRAGMA table_info(${table})`).all().some((c) => c.name === col);
 if (!hasCol('users', 'unseen')) db.exec('ALTER TABLE users ADD COLUMN unseen INTEGER NOT NULL DEFAULT 0');
 if (!hasCol('users', 'crosspost')) db.exec('ALTER TABLE users ADD COLUMN crosspost INTEGER NOT NULL DEFAULT 1'); // gym posts also go to the person's other groups
+if (!hasCol('checkins', 'source')) {
+  db.exec("ALTER TABLE checkins ADD COLUMN source TEXT NOT NULL DEFAULT 'live'"); // 'live' = taken in the app, 'upload' = picked from the phone
+  db.exec('ALTER TABLE checkins ADD COLUMN taken_at TEXT'); // 'YYYY-MM-DD HH:MM' read from an uploaded photo's own data, if it has any
+  db.exec('ALTER TABLE checkins ADD COLUMN camera TEXT'); // phone or camera named in an uploaded photo's own data
+}
 if (!hasCol('goals', 'mode')) db.exec("ALTER TABLE goals ADD COLUMN mode TEXT NOT NULL DEFAULT 'all'"); // 'all' = points when target hit, 'each' = points per action
 db.exec(`CREATE TABLE IF NOT EXISTS proposals (
   id INTEGER PRIMARY KEY, group_id INTEGER NOT NULL, owner_id INTEGER NOT NULL, -- owner_id 0 = group challenge

@@ -10,6 +10,7 @@ const { db, UPLOAD_DIR, getSetting, setSetting } = require('./db');
 const S = require('./settlement');
 const push = require('./push');
 const R = require('./reminders');
+const { photoInfo } = require('./exif');
 
 let sharp = null;
 try { sharp = require('sharp'); } catch { /* optional */ }
@@ -20,6 +21,7 @@ const OFFSET = Number(process.env.TIME_OFFSET_MS || 0); // testing only
 const now = () => Date.now() + OFFSET;
 const today = () => S.etDay(now(), TZ);
 const currentWeek = () => S.weekStartOf(today());
+const prettyDay = (d) => new Date(`${d}T12:00:00Z`).toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric', timeZone: 'UTC' });
 
 const DEFAULT_RULES = {
   daysRequired: 5,
@@ -435,7 +437,7 @@ app.get('/api/week/:week', auth, (req, res) => {
   res.json({
     week, weekDays: S.weekDays(week), rules, stats, settled,
     projection: computeSettlement(stats, rules),
-    checkins: db.prepare('SELECT id,user_id,day,kind,goal_id,file,thumb,mime,note,status,created_at FROM checkins WHERE group_id=? AND week=? ORDER BY created_at').all(gid, week),
+    checkins: db.prepare('SELECT id,user_id,day,kind,goal_id,file,thumb,mime,note,status,created_at,source,taken_at,camera FROM checkins WHERE group_id=? AND week=? ORDER BY created_at').all(gid, week),
     chat: db.prepare('SELECT * FROM comments WHERE group_id=? AND week=? AND checkin_id IS NULL ORDER BY id').all(gid, week),
     ledger: db.prepare('SELECT * FROM ledger WHERE group_id=? AND week=? ORDER BY id').all(gid, week),
   });
@@ -532,6 +534,29 @@ app.post('/api/checkins', auth, upload.single('file'), async (req, res) => {
     if (g.week !== currentWeek()) { fs.unlink(f.path, () => {}); return fail(res, 400, 'That week is over'); }
     goalId = g.id; proofGoal = g;
   }
+  // Uploads (a photo picked from the phone, not taken in the app) are allowed but marked, and carry
+  // whatever the photo itself says about when and on what it was taken.
+  const source = req.body.source === 'upload' ? 'upload' : 'live';
+  const refuse = (msg) => { fs.unlink(f.path, () => {}); return fail(res, 400, msg); };
+  let info = { takenAt: null, camera: '' };
+  let day = today();
+  if (source === 'upload') {
+    if (!f.mimetype.startsWith('image/')) return refuse('Uploads have to be photos. Take videos with the camera.');
+    if (sharp) { try { info = photoInfo((await sharp(f.path).metadata()).exif); } catch { /* unreadable: treated as no data */ } }
+    if (kind === 'gym') {
+      // Money rides on gym days, so an uploaded gym photo has to prove its own date.
+      if (!info.takenAt) return refuse('That photo has no date saved in it, so it can’t show when it was taken. Screenshots and edited photos usually don’t. Use the live camera instead.');
+      const takenDay = info.takenAt.slice(0, 10);
+      if (takenDay < currentWeek()) return refuse(`That photo was taken on ${prettyDay(takenDay)}, before this week started. It can’t count.`);
+      if (takenDay < day) day = takenDay;
+    } else if (kind === 'proof') {
+      const done = String(req.body.done_day || '');
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(done)) return refuse('Pick the day you did it.');
+      if (done > day) return refuse('That day hasn’t happened yet.');
+      if (done < currentWeek()) return refuse('That day is before this week started. It can’t count.');
+      day = done;
+    }
+  }
   const base = crypto.randomBytes(12).toString('hex');
   let file; let thumb = null; let mime = f.mimetype;
   try {
@@ -556,14 +581,13 @@ app.post('/api/checkins', auth, upload.single('file'), async (req, res) => {
     console.error(e);
     return fail(res, 500, 'Could not save that file');
   }
-  const day = today();
   const week = S.weekStartOf(day);
   const note = clean(req.body.note, 280);
   // Record the post for one person in one group, and tell that group.
   const postAs = (who, gId) => {
     const hadGymToday = !!db.prepare("SELECT 1 FROM checkins WHERE user_id=? AND day=? AND kind='gym' AND status='ok'").get(who.id, day);
-    const id = db.prepare('INSERT INTO checkins(group_id,user_id,week,day,kind,goal_id,file,thumb,mime,note,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)')
-      .run(who.group_id, who.id, week, day, kind, gId, file, thumb, mime, note, now()).lastInsertRowid;
+    const id = db.prepare('INSERT INTO checkins(group_id,user_id,week,day,kind,goal_id,file,thumb,mime,note,created_at,source,taken_at,camera) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)')
+      .run(who.group_id, who.id, week, day, kind, gId, file, thumb, mime, note, now(), source, info.takenAt, info.camera || null).lastInsertRowid;
     if (kind === 'proof' && gId) bumpCounter(who.id, gId, 1); // a proof post is what makes a bonus action count
     broadcast(who.group_id, 'feed');
     const others = members(who.group_id, week).filter((m) => m.id !== who.id).map((m) => m.id);
@@ -573,7 +597,7 @@ app.post('/api/checkins', auth, upload.single('file'), async (req, res) => {
       if (mine) {
         push.sendToUsers(others, {
           title: `${who.name} hit the gym 💪`,
-          body: `${mine.gymDays}/${rules.daysRequired} this week${hadGymToday ? ' (extra post today)' : ''}${note ? ` — "${clean(note, 80)}"` : ''}`,
+          body: `${mine.gymDays}/${rules.daysRequired} this week${hadGymToday ? (day === today() ? ' (extra post today)' : ' (extra post)') : ''}${source === 'upload' ? ` · uploaded photo from ${prettyDay(day)}` : ''}${note ? ` — "${clean(note, 80)}"` : ''}`,
           url: `/#feed-${id}`, image: thumb ? `/media/${thumb}` : undefined,
         }).catch(() => {});
         if (!hadGymToday && mine.gymDays === rules.daysRequired) {
@@ -583,7 +607,7 @@ app.post('/api/checkins', auth, upload.single('file'), async (req, res) => {
     } else if (kind === 'food') {
       push.sendToUsers(others, { title: `${who.name} logged a meal 🍽️`, body: clean(note, 100) || 'Tap to see what they ate', url: `/#food-${id}`, image: thumb ? `/media/${thumb}` : undefined }).catch(() => {});
     } else {
-      push.sendToUsers(others, { title: `${who.name} posted proof`, body: clean(note, 100) || 'New bonus-goal proof', url: `/#feed-${id}` }).catch(() => {});
+      push.sendToUsers(others, { title: `${who.name} posted proof`, body: `${source === 'upload' ? `Uploaded photo, done ${prettyDay(day)}. ` : ''}${clean(note, 100) || 'New bonus-goal proof'}`, url: `/#feed-${id}` }).catch(() => {});
     }
     return id;
   };
@@ -607,7 +631,7 @@ app.post('/api/checkins', auth, upload.single('file'), async (req, res) => {
       if (g) also.push(g.name);
     }
   }
-  res.json({ ok: true, id, also });
+  res.json({ ok: true, id, also, day });
 });
 
 function ownCheckin(req, res) {
@@ -641,7 +665,7 @@ app.post('/api/checkins/:id/resolve', auth, (req, res) => {
 app.delete('/api/checkins/:id', auth, (req, res) => {
   const c = ownCheckin(req, res); if (!c) return;
   if (c.user_id !== req.user.id) return fail(res, 403, 'Not yours');
-  if (c.day !== today()) return fail(res, 400, 'You can only delete today’s posts');
+  if (S.etDay(c.created_at, TZ) !== today()) return fail(res, 400, 'You can only delete posts you made today');
   db.prepare('DELETE FROM checkins WHERE id=?').run(c.id);
   if (c.kind === 'proof' && c.goal_id) { bumpCounter(c.user_id, c.goal_id, -1); broadcast(c.group_id, 'counters'); }
   db.prepare('DELETE FROM reactions WHERE checkin_id=?').run(c.id);

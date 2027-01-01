@@ -25,7 +25,7 @@ export default function Food() {
         </div>
         <div className="cta-row">
           <button className="btn primary" onClick={pickFood}><Utensils size={17} aria-hidden="true" />Log a meal</button>
-          <span className="muted small">Taken live with the in-app camera. Meals don’t earn points; they’re here so everyone can see.</span>
+          <span className="muted small">Take it live or upload a photo. Meals don’t earn points; they’re here so everyone can see.</span>
         </div>
       </section>
       {days.length ? days.map((d) => (

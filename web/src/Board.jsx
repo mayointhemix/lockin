@@ -3,7 +3,7 @@ import NumberFlow from '@number-flow/react';
 import { Drawer } from 'vaul';
 import { ChevronLeft, ChevronRight, Crown, X } from 'lucide-react';
 import { DOW, addDays, fmtDay, fmtTime, isOverdue, media, money, stakesLine } from './lib.js';
-import { useApp, GoalRow, CommentForm, Cell } from './ui.jsx';
+import { useApp, GoalRow, CommentForm, Cell, UploadInfo } from './ui.jsx';
 
 function PostSheet({ post, onClose }) {
   const { S, nameOf } = useApp();
@@ -23,6 +23,7 @@ function PostSheet({ post, onClose }) {
               {post.mime.startsWith('video/')
                 ? <video className="dw-media" src={media(post.file)} controls playsInline autoPlay />
                 : <img className="dw-media" src={media(post.file)} alt="Post" />}
+              <UploadInfo c={post} who={nameOf(post.user_id)} />
               {post.note ? <p>{post.note}</p> : null}
               {post.status === 'flagged' ? <div className="flagbox">Flagged. Doesn’t count until cleared.</div> : null}
               {post.status === 'rejected' ? <div className="flagbox">Rejected. Doesn’t count.</div> : null}

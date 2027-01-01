@@ -1,8 +1,8 @@
 import React, { useEffect, useState } from 'react';
 import NumberFlow from '@number-flow/react';
 import { Flag, Trash2, X } from 'lucide-react';
-import { del, fmtTime, media, post } from './lib.js';
-import { useApp, CommentForm } from './ui.jsx';
+import { del, etDayOf, fmtTime, media, post } from './lib.js';
+import { useApp, CommentForm, UploadInfo } from './ui.jsx';
 
 const EMOJI = ['🔥', '💪', '👏', '😂', '🤨'];
 
@@ -36,18 +36,19 @@ export function PostCard({ c, onOpen, idPrefix = 'feed' }) {
     if (reason !== null) act(() => post(`/api/checkins/${c.id}/flag`, { reason }), 'Flagged');
   };
   const remove = async () => {
-    if (await ask({ title: 'Delete this post?', description: 'It stops counting for today.', confirmLabel: 'Delete', danger: true })) act(() => del(`/api/checkins/${c.id}`), 'Deleted');
+    if (await ask({ title: 'Delete this post?', description: 'It stops counting.', confirmLabel: 'Delete', danger: true })) act(() => del(`/api/checkins/${c.id}`), 'Deleted');
   };
   const resolve = (action) => act(() => post(`/api/checkins/${c.id}/resolve`, { action }), 'Done');
 
   return (
     <article className="card post" id={`${idPrefix}-${c.id}`}>
-      <div className="post-head"><b>{nameOf(c.user_id)}</b><span className="pill">{c.kind === 'gym' ? 'Gym' : c.kind === 'food' ? 'Meal' : (goal?.title || 'Bonus proof')}</span><span className="muted small when">{fmtTime(c.created_at)}</span></div>
+      <div className="post-head"><b>{nameOf(c.user_id)}</b><span className="pill">{c.kind === 'gym' ? 'Gym' : c.kind === 'food' ? 'Meal' : (goal?.title || 'Bonus proof')}</span>{c.source === 'upload' ? <span className="pill warn">Uploaded</span> : null}<span className="muted small when">{fmtTime(c.created_at)}</span></div>
       <div className="media">
         {isVid
           ? <video src={media(c.file)} controls playsInline preload="metadata" />
           : <button className="media-open" onClick={() => onOpen(media(c.file))} aria-label="Open photo full size"><img src={media(c.thumb || c.file)} loading="lazy" alt="Check-in" /></button>}
       </div>
+      <UploadInfo c={c} who={nameOf(c.user_id)} />
       {c.note ? <p>{c.note}</p> : null}
       {c.status === 'flagged' ? (
         <div className="flagbox">Flagged by {nameOf(c.flagged_by)}{c.flag_reason ? `: “${c.flag_reason}”` : ''}. Doesn’t count until cleared.
@@ -62,7 +63,7 @@ export function PostCard({ c, onOpen, idPrefix = 'feed' }) {
           </button>
         ))}
         {c.user_id !== S.me.id && c.status === 'ok' && c.kind === 'gym' ? <button className="quiet" onClick={flag}><Flag size={13} aria-hidden="true" />Doesn’t count</button> : null}
-        {c.user_id === S.me.id && c.day === S.today ? <button className="quiet" onClick={remove}><Trash2 size={13} aria-hidden="true" />Delete</button> : null}
+        {c.user_id === S.me.id && etDayOf(c.created_at) === S.today ? <button className="quiet" onClick={remove}><Trash2 size={13} aria-hidden="true" />Delete</button> : null}
       </div>
       {cmts.length ? (
         <div className="cmts">
