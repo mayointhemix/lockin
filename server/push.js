@@ -20,21 +20,39 @@ function unsubscribe(endpoint) {
   db.prepare('DELETE FROM push_subs WHERE endpoint=?').run(endpoint);
 }
 
+// Every account that is the same person as one of these (same name and PIN hash in another group).
+// A phone signs up for notifications under whichever group it was in at the time, so a message for
+// the person's account in one group must also reach the device they signed up in another.
+function samePeople(userIds) {
+  const marks = userIds.map(() => '?').join(',');
+  const rows = db.prepare(`SELECT DISTINCT o.id FROM users u JOIN users o ON o.pin_hash=u.pin_hash AND o.name=u.name COLLATE NOCASE AND o.active=1 WHERE u.id IN (${marks})`).all(...userIds);
+  return [...new Set([...userIds, ...rows.map((r) => r.id)])];
+}
+
+// Resolves with what happened: { devices, delivered, expired, failed, errors: ['403', ...] }.
 async function sendToUsers(userIds, payload) {
-  if (!userIds.length) return;
+  const report = { devices: 0, delivered: 0, expired: 0, failed: 0, errors: [] };
+  if (!userIds.length) return report;
   const marks = userIds.map(() => '?').join(',');
   db.prepare(`UPDATE users SET unseen = unseen + 1 WHERE id IN (${marks})`).run(...userIds);
   const unseen = Object.fromEntries(db.prepare(`SELECT id, unseen FROM users WHERE id IN (${marks})`).all(...userIds).map((u) => [u.id, u.unseen]));
-  const subs = db.prepare(`SELECT * FROM push_subs WHERE user_id IN (${marks})`).all(...userIds);
+  const owners = samePeople(userIds);
+  const subs = db.prepare(`SELECT * FROM push_subs WHERE user_id IN (${owners.map(() => '?').join(',')})`).all(...owners);
+  report.devices = subs.length; // endpoint is the table's key, so each device appears once
   await Promise.all(subs.map(async (s) => {
     try {
       const body = JSON.stringify({ ...payload, badge: unseen[s.user_id] || 1 });
       await webpush.sendNotification(JSON.parse(s.json), body, { TTL: 60 * 60 * 12, urgency: 'high' });
+      report.delivered += 1;
     } catch (e) {
-      if (e.statusCode === 404 || e.statusCode === 410) unsubscribe(s.endpoint);
-      else console.error('push failed', e.statusCode || e.message);
+      if (e.statusCode === 404 || e.statusCode === 410) { unsubscribe(s.endpoint); report.expired += 1; return; }
+      report.failed += 1;
+      const code = String(e.statusCode || e.code || 'error');
+      if (!report.errors.includes(code)) report.errors.push(code);
+      console.error('push failed', e.statusCode || e.message);
     }
   }));
+  return report;
 }
 
 module.exports = { publicKey, subscribe, unsubscribe, sendToUsers };

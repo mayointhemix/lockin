@@ -213,7 +213,9 @@ function sendAnnouncementOnce() {
   if (!a || getSetting('announced_id') === a.id) return false;
   setSetting('announced_id', a.id); // record first, so a crash can never send it twice
   const everyone = db.prepare('SELECT id FROM users WHERE active=1').all().map((x) => x.id);
-  push.sendToUsers(everyone, { title: a.title, body: a.body, url: '/' }).catch(() => {});
+  push.sendToUsers(everyone, { title: a.title, body: a.body, url: '/' })
+    .then((r) => setSetting('announce_report', JSON.stringify({ id: a.id, at: now(), people: everyone.length, ...r })))
+    .catch((e) => setSetting('announce_report', JSON.stringify({ id: a.id, at: now(), people: everyone.length, error: String(e.message || e) })));
   return true;
 }
 
@@ -416,6 +418,7 @@ app.get('/api/state', auth, (req, res) => {
       otherGroups: siblingsOf(u).map((s) => db.prepare('SELECT name FROM groups WHERE id=?').get(s.group_id)?.name).filter(Boolean),
     },
     announcement: announcement(),
+    announceReport: u.is_admin ? JSON.parse(getSetting('announce_report') || 'null') : null,
     group: { id: gid, name: group.name, invite_code: u.is_admin ? group.invite_code : group.invite_code, rules: groupRules(gid) },
     today: today(), week, weekDays: S.weekDays(week), rules, stats, projection, users, feed, comments, ledger, favors, history,
     firstWeek: group.created_week,
@@ -1044,8 +1047,8 @@ app.post('/api/push/subscribe', auth, (req, res) => {
 });
 app.post('/api/push/unsubscribe', auth, (req, res) => { push.unsubscribe(req.body?.endpoint || ''); res.json({ ok: true }); });
 app.post('/api/push/test', auth, async (req, res) => {
-  await push.sendToUsers([req.user.id], { title: 'Notifications are on ✅', body: 'You’ll hear about gym posts, flags and results.', url: '/' });
-  res.json({ ok: true });
+  const report = await push.sendToUsers([req.user.id], { title: 'Notifications are on ✅', body: 'You’ll hear about gym posts, flags and results.', url: '/' });
+  res.json({ ok: true, ...report });
 });
 
 // ---------- static ----------

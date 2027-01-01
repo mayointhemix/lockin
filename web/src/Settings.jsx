@@ -43,6 +43,16 @@ export default function Settings() {
   const needHomeScreen = isIOS() && !isStandalone();
   const noPush = S.users.filter((u) => !u.push);
 
+  const sendTest = async () => {
+    try {
+      const r = await post('/api/push/test');
+      if (!r.devices) toast.error('No phone or browser is signed up on your account. Tap “Turn on notifications” first.');
+      else if (r.delivered) toast.success(`Sent to ${r.delivered} device${r.delivered > 1 ? 's' : ''}. It should show up within a few seconds.`);
+      else if (r.expired) toast.error('Your sign-up had expired. Tap “Turn on notifications” and try again.');
+      else toast.error(`The notification service refused it (${(r.errors || []).join(', ')}).`);
+      refresh();
+    } catch (e) { toast.error(e.message); }
+  };
   const turnOnPush = async () => {
     try { await enablePush(S.pushKey); toast.success('Notifications on'); refresh(); } catch (e) { toast.error(e.message || 'Couldn’t turn on notifications'); }
   };
@@ -85,7 +95,8 @@ export default function Settings() {
             : (
               <>
                 <p className="muted small">Get pinged when someone posts, when you’re flagged, daily 7pm reminders if you haven’t gone, and Monday results.</p>
-                <div className="btns"><button className="btn primary" onClick={turnOnPush}>Turn on notifications</button><button className="btn" onClick={() => act(() => post('/api/push/test'), 'Sent. Check your notifications.')}>Send me a test</button></div>
+                <div className="btns"><button className="btn primary" onClick={turnOnPush}>Turn on notifications</button><button className="btn" onClick={sendTest}>Send me a test</button></div>
+                {S.announceReport ? <p className="muted small">Last update notice: {S.announceReport.error ? `could not be sent (${S.announceReport.error}).` : `reached ${S.announceReport.delivered} of ${S.announceReport.devices} signed-up devices${S.announceReport.failed ? `; ${S.announceReport.failed} refused (${S.announceReport.errors.join(', ')})` : ''}${S.announceReport.expired ? `; ${S.announceReport.expired} had expired and need notifications turned on again` : ''}.`}</p> : null}
                 <details><summary>Not getting notifications?</summary>
                   <p className="small">On iPhone: open the <b>Settings</b> app → <b>Notifications</b> → <b>Lock In</b>. Turn on <b>Allow Notifications</b>, tick <b>Lock Screen</b>, <b>Notification Centre</b> and <b>Banners</b>, and switch on <b>Sounds</b> and <b>Badges</b>. Set Banner Style to <b>Persistent</b> if you want them to stay on screen.</p>
                   <p className="small">Also check that a <b>Focus</b> mode (Do Not Disturb, Sleep, Work) isn’t silencing Lock In, and that you opened the app from the Home Screen icon, not Safari. Then tap “Turn on notifications” again and send a test.</p>
