@@ -77,3 +77,18 @@ test('the release announcement is sent once per id', () => {
   assert.equal(sendAnnouncementOnce(), true);
   assert.equal(sendAnnouncementOnce(), false);
 });
+
+test('notifications: a device signed up in one group also gets the person’s other groups, and sends are reported', async () => {
+  const push = require('../server/push');
+  const { db } = require('../server/db');
+  const mayos = db.prepare("SELECT id FROM users WHERE name='Mayo' ORDER BY id").all().map((r) => r.id);
+  assert.ok(mayos.length >= 2);
+  assert.deepEqual(await push.sendToUsers([mayos[0]], { title: 't' }), { devices: 0, delivered: 0, expired: 0, failed: 0, errors: [] });
+  // The phone signed up under the second group's account; a message for the first still finds it.
+  push.subscribe(mayos[1], { endpoint: 'http://127.0.0.1:9/fake-device', keys: { p256dh: 'bad', auth: 'bad' } });
+  const r = await push.sendToUsers([mayos[0]], { title: 't' });
+  assert.equal(r.devices, 1);
+  assert.equal(r.delivered, 0);
+  assert.equal(r.failed, 1); // the fake device can't be reached, and that is reported instead of hidden
+  push.unsubscribe('http://127.0.0.1:9/fake-device');
+});
