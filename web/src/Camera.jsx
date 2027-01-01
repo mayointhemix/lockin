@@ -1,7 +1,7 @@
-// Live camera. Posts are taken here, inside the app, so nobody can pick an old photo
-// from their camera roll. The time and the person's name are stamped onto the picture.
+// Live camera. Photos taken here get the time and the person's name stamped onto the picture.
+// A photo can also be picked from the phone; those are posted as uploads and labelled as such.
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { X, SwitchCamera, Video as VideoIcon, Camera as CameraIcon } from 'lucide-react';
+import { X, SwitchCamera, Video as VideoIcon, Camera as CameraIcon, ImageUp } from 'lucide-react';
 import { isIOS } from './lib.js';
 
 const isPhone = () => isIOS() || /Android/i.test(navigator.userAgent);
@@ -24,9 +24,10 @@ function stamp(ctx, w, h, text) {
  * who: name stamped on the photo
  * onPhoto(file): a JPEG taken just now
  * onNativePhoto() / onNativeVideo(): phone-only fallbacks that open the phone's own camera
+ * onUpload(): pick an existing photo instead; uploadNote says how that upload will be treated
  * onClose()
  */
-export default function CameraSheet({ title, who, onPhoto, onNativePhoto, onNativeVideo, onClose }) {
+export default function CameraSheet({ title, who, onPhoto, onNativePhoto, onNativeVideo, onUpload, uploadNote, onClose }) {
   const videoRef = useRef(null);
   const streamRef = useRef(null);
   const [facing, setFacing] = useState('environment');
@@ -97,7 +98,7 @@ export default function CameraSheet({ title, who, onPhoto, onNativePhoto, onNati
         {state === 'error' ? (
           <div className="cam-msg">
             <p>{error}</p>
-            {phone ? <button className="btn primary" onClick={onNativePhoto}><CameraIcon size={16} aria-hidden="true" />Use the phone’s camera</button> : <p className="muted small">Open Lock In on your phone to post.</p>}
+            {phone ? <button className="btn primary" onClick={onNativePhoto}><CameraIcon size={16} aria-hidden="true" />Use the phone’s camera</button> : <p className="muted small">Open Lock In on your phone to use the camera, or upload a photo below.</p>}
           </div>
         ) : null}
       </div>
@@ -107,7 +108,10 @@ export default function CameraSheet({ title, who, onPhoto, onNativePhoto, onNati
         <button className="shutter" onClick={shoot} disabled={state !== 'live'} aria-label="Take photo" />
         <button className="cam-btn wide" onClick={() => setFacing((f) => (f === 'environment' ? 'user' : 'environment'))} disabled={state === 'starting'}><SwitchCamera size={18} aria-hidden="true" />Flip</button>
       </div>
-      <p className="cam-note">Live camera only. Photos can’t be picked from your camera roll.</p>
+      <div className="cam-upload">
+        <button className="cam-btn wide" onClick={onUpload}><ImageUp size={18} aria-hidden="true" />Upload a photo instead</button>
+        <p className="cam-note">{uploadNote}</p>
+      </div>
     </div>
   );
 }

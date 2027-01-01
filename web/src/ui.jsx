@@ -2,7 +2,7 @@
 import React, { createContext, useContext } from 'react';
 import NumberFlow from '@number-flow/react';
 import { Check, Camera, Play, Flag } from 'lucide-react';
-import { DOW, post, media } from './lib.js';
+import { DOW, post, media, fmtTaken, fmtWeekday } from './lib.js';
 
 export const Ctx = createContext(null);
 export const useApp = () => useContext(Ctx);
@@ -93,5 +93,19 @@ export function Cell({ posts, label, extra = '', onOpen }) {
       {vid ? <Play size={14} /> : (c.thumb ? null : <Check size={14} />)}
       {flagged ? <em><Flag size={10} /></em> : (posts.length > 1 ? <em>×{posts.length}</em> : null)}
     </button>
+  );
+}
+
+// Shown on any post that was picked from the phone rather than taken in the app: what the photo
+// itself says about when and on what it was taken, so the group can judge it.
+export function UploadInfo({ c, who }) {
+  if (c.source !== 'upload') return null;
+  return (
+    <div className="upinfo">
+      <b>Uploaded photo, not taken in the app</b>
+      {c.kind === 'proof' ? <span>{who} says it was done {fmtWeekday(c.day)}.</span> : null}
+      {c.kind === 'gym' ? <span>Counts for {fmtWeekday(c.day)}, the day the photo was taken.</span> : null}
+      <span>{c.taken_at ? `Photo’s own date: ${fmtTaken(c.taken_at)}${c.camera ? ` · ${c.camera}` : ''}` : 'This photo has no date saved in it (screenshots and edited photos usually don’t).'}</span>
+    </div>
   );
 }

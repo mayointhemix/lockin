@@ -4,7 +4,7 @@ import { Toaster, toast } from 'sonner';
 import { Drawer } from 'vaul';
 import { Command } from 'cmdk';
 import { Home, Trophy, Images, HandCoins, Settings as SettingsIcon, Search, Camera, Share2, Dumbbell, ChevronsUpDown, Check, Users, Utensils } from 'lucide-react';
-import { api, post, lsGet, lsSet, TABS, uploadCheckin, formData } from './lib.js';
+import { api, post, lsGet, lsSet, TABS, uploadCheckin, formData, fmtWeekday } from './lib.js';
 import { Ctx } from './ui.jsx';
 import { CreateGroup, AuthScreen } from './Auth.jsx';
 import Today from './Today.jsx';
@@ -69,11 +69,12 @@ export default function App() {
   const [view, setView] = useState(null); // member id shown on Home; null = me
   const [cmdOpen, setCmdOpen] = useState(false);
   const [askCfg, setAskCfg] = useState(null);
-  const [gym, setGym] = useState(null); // { file, preview }
+  const [gym, setGym] = useState(null); // the post being written: { file, preview, source: 'live' | 'upload', goal? }
+  const [doneDay, setDoneDay] = useState('');
   const [gymNote, setGymNote] = useState('');
   const [progress, setProgress] = useState(null);
   const [cam, setCam] = useState(null); // { mode: 'gym' | 'food' } | { mode: 'proof', goal }
-  const [postKind, setPostKind] = useState('gym'); // what the photo being posted is: 'gym' or 'food'
+  const [postKind, setPostKind] = useState('gym'); // what the photo being posted is: 'gym', 'food' or 'proof'
   const [accounts, setAccounts] = useState([]); // this person's groups on this device
   const [groupsOpen, setGroupsOpen] = useState(false);
 
@@ -81,8 +82,8 @@ export default function App() {
   const busy = useRef(false);
   const stateRef = useRef({ tab: route.tab, viewWeek, S: null });
   const gymInput = useRef(null);
-  const proofInput = useRef(null);
   const videoInput = useRef(null);
+  const libInput = useRef(null);
   const proofGoal = useRef(null);
   stateRef.current = { tab: route.tab, viewWeek, S };
 
@@ -183,41 +184,37 @@ export default function App() {
   const go = useCallback((id) => { setCmdOpen(false); window.location.hash = `#${id}`; window.scrollTo(0, 0); }, []);
 
   // ---- uploads ----
-  // Posts come from the live in-app camera. The hidden inputs below are phone-only fallbacks that
-  // open the phone's own camera (capture), never the camera roll.
+  // Posts normally come from the live in-app camera. The capture inputs below are phone-only fallbacks
+  // that open the phone's own camera. The library input picks an existing photo: that is an "upload",
+  // which the server labels and stamps with whatever date the photo itself carries.
   const pickGym = () => { setPostKind('gym'); setCam({ mode: 'gym' }); };
   const pickFood = () => { setPostKind('food'); setCam({ mode: 'food' }); };
-  const gotGym = (file) => {
+  const pickProof = (g) => { proofGoal.current = g; setPostKind('proof'); setCam({ mode: 'proof', goal: g }); };
+  const gotFile = (file, source = 'live') => {
     if (!file) return;
-    setGym((old) => { if (old?.preview) URL.revokeObjectURL(old.preview); return { file, preview: file.type.startsWith('image/') ? URL.createObjectURL(file) : null }; });
-    setGymNote(''); setProgress(null); setCam(null);
+    const goal = cam?.mode === 'proof' ? cam.goal : (postKind === 'proof' ? proofGoal.current : null);
+    setGym((old) => { if (old?.preview) URL.revokeObjectURL(old.preview); return { file, source, goal, preview: file.type.startsWith('image/') ? URL.createObjectURL(file) : null }; });
+    setGymNote(''); setDoneDay(stateRef.current.S?.today || ''); setProgress(null); setCam(null);
   };
-  const onGymFile = (e) => { const file = e.target.files[0]; e.target.value = ''; gotGym(file); };
+  const onLiveFile = (e) => { const file = e.target.files[0]; e.target.value = ''; gotFile(file, 'live'); };
+  const onLibFile = (e) => { const file = e.target.files[0]; e.target.value = ''; gotFile(file, 'upload'); };
   const closeGym = () => { if (busy.current) return; if (gym?.preview) URL.revokeObjectURL(gym.preview); setGym(null); };
+  const retake = () => { if (postKind === 'proof') pickProof(gym.goal); else if (postKind === 'food') pickFood(); else pickGym(); };
   const sendGym = async () => {
+    const isUpload = gym.source === 'upload';
     busy.current = true; setProgress(0);
     try {
-      const r = await uploadCheckin({ file: gym.file, kind: postKind, note: gymNote, onProgress: setProgress });
+      const r = await uploadCheckin({ file: gym.file, kind: postKind, goalId: gym.goal?.id, note: gymNote, source: gym.source, doneDay: postKind === 'proof' && isUpload ? doneDay : undefined, onProgress: setProgress });
       busy.current = false;
       if (gym.preview) URL.revokeObjectURL(gym.preview);
       setGym(null); setProgress(null);
-      toast.success(postKind === 'food' ? 'Meal logged.' : 'Logged. That counts.', r.also?.length ? { description: `Also posted to ${r.also.join(', ')}.` } : undefined);
-      if (postKind === 'food') go('food'); else { setView(null); go('today'); }
+      const also = r.also?.length ? `Also ${postKind === 'proof' ? 'counted in' : 'posted to'} ${r.also.join(', ')}.` : '';
+      const forDay = isUpload && r.day && postKind !== 'food' ? `Counted for ${fmtWeekday(r.day)}. Posted as an upload.` : '';
+      const description = [forDay, also].filter(Boolean).join(' ') || undefined;
+      toast.success(postKind === 'food' ? 'Meal logged.' : postKind === 'proof' ? 'Proof posted. That counts.' : 'Logged. That counts.', description ? { description } : undefined);
+      if (postKind === 'food') go('food'); else if (postKind === 'gym') { setView(null); go('today'); }
       refresh();
     } catch (err) { busy.current = false; setProgress(null); toast.error(err.message); }
-  };
-  const pickProof = (g) => { proofGoal.current = g; setCam({ mode: 'proof', goal: g }); };
-  const onProofFile = (e) => { const file = e.target.files[0]; e.target.value = ''; gotProof(file); };
-  const gotProof = async (file) => {
-    const g = proofGoal.current;
-    setCam(null);
-    if (!file || !g) return;
-    const note = await ask({ title: 'Add a note?', description: `Proof for “${g.title}”. It counts as one once posted. The note is optional.`, input: true, placeholder: 'Optional', confirmLabel: 'Post proof' });
-    if (note === null) return;
-    busy.current = true;
-    const id = toast.loading('Uploading proof…');
-    try { const r = await uploadCheckin({ file, kind: 'proof', goalId: g.id, note }); toast.success('Proof posted. That counts.', { id, description: r.also?.length ? `Also counted in ${r.also.join(', ')}.` : undefined }); } catch (err) { toast.error(err.message, { id }); }
-    busy.current = false; refresh();
   };
 
   const switchGroup = async (token) => {
@@ -325,16 +322,18 @@ export default function App() {
           ))}
         </nav>
 
-        <input ref={gymInput} type="file" accept="image/*" capture="environment" hidden onChange={onGymFile} />
-        <input ref={proofInput} type="file" accept="image/*" capture="environment" hidden onChange={onProofFile} />
-        <input ref={videoInput} type="file" accept="video/*" capture="environment" hidden onChange={(e) => (cam?.mode === 'proof' ? onProofFile(e) : onGymFile(e))} />
+        <input ref={gymInput} type="file" accept="image/*" capture="environment" hidden onChange={onLiveFile} />
+        <input ref={videoInput} type="file" accept="video/*" capture="environment" hidden onChange={onLiveFile} />
+        <input ref={libInput} type="file" accept="image/*" hidden onChange={onLibFile} />
 
         {cam ? (
           <CameraSheet
             title={cam.mode === 'gym' ? 'Log today’s gym' : cam.mode === 'food' ? 'Log a meal' : `Proof: ${cam.goal.title}`}
             who={S.me.name}
-            onPhoto={cam.mode === 'proof' ? gotProof : gotGym}
-            onNativePhoto={() => (cam.mode === 'proof' ? proofInput : gymInput).current?.click()}
+            onPhoto={(file) => gotFile(file, 'live')}
+            onNativePhoto={() => gymInput.current?.click()}
+            onUpload={() => libInput.current?.click()}
+            uploadNote={cam.mode === 'gym' ? 'Uploads are labelled and count for the day saved in the photo. It has to be from this week.' : cam.mode === 'food' ? 'Uploads are labelled and show the date saved in the photo.' : 'Uploads are labelled. You’ll pick the day you did it.'}
             onNativeVideo={() => videoInput.current?.click()}
             onClose={() => setCam(null)}
           />
@@ -346,14 +345,21 @@ export default function App() {
             <Drawer.Content className="dw">
               <div className="dw-inner">
                 <div className="dw-handle" aria-hidden="true" />
-                <Drawer.Title className="dw-title">{postKind === 'food' ? 'Log a meal' : 'Log today’s gym'}</Drawer.Title>
-                <Drawer.Description className="muted small">{postKind === 'food' ? 'Goes in Food, not the gym feed.' : 'Only today counts. No backdating.'}{S.me.crosspost && S.me.otherGroups.length ? ` This also posts to ${S.me.otherGroups.join(', ')}.` : ''}</Drawer.Description>
+                <Drawer.Title className="dw-title">{postKind === 'food' ? 'Log a meal' : postKind === 'proof' ? `Proof: ${gym?.goal?.title || ''}` : gym?.source === 'upload' ? 'Log a gym day' : 'Log today’s gym'}</Drawer.Title>
+                <Drawer.Description className="muted small">{postKind === 'food' ? 'Goes in Food, not the gym feed.' : postKind === 'proof' ? 'Counts as one once posted.' : gym?.source === 'upload' ? 'Counts for the day saved in the photo, if that day is in this week.' : 'Counts for today.'}{S.me.crosspost && S.me.otherGroups.length && postKind !== 'proof' ? ` This also posts to ${S.me.otherGroups.join(', ')}.` : ''}</Drawer.Description>
+                {gym?.source === 'upload' ? <p className="upinfo"><b>This is an upload, not a live photo</b><span>The group sees it marked “Uploaded”, with the date and phone saved in the photo.</span></p> : null}
                 {gym?.preview ? <img className="dw-media" src={gym.preview} alt="Your photo" /> : <div className="dw-file"><Camera size={18} aria-hidden="true" />{gym?.file.name}</div>}
+                {postKind === 'proof' && gym?.source === 'upload' ? (
+                  <>
+                    <label htmlFor="done-day">When did you do it?</label>
+                    <input id="done-day" type="date" value={doneDay} min={S.week} max={S.today} onChange={(e) => setDoneDay(e.target.value)} required />
+                  </>
+                ) : null}
                 <label htmlFor="gym-note">Note (optional)</label>
-                <input id="gym-note" value={gymNote} onChange={(e) => setGymNote(e.target.value)} placeholder={postKind === 'food' ? 'What was it?' : 'Leg day. Hated it.'} maxLength={280} />
+                <input id="gym-note" value={gymNote} onChange={(e) => setGymNote(e.target.value)} placeholder={postKind === 'food' ? 'What was it?' : postKind === 'proof' ? 'What did you do?' : 'Leg day. Hated it.'} maxLength={280} />
                 {progress !== null ? <div className="bar"><i style={{ width: `${Math.round(progress * 100)}%` }} /></div> : null}
                 <div className="btns end">
-                  <button className="btn" onClick={postKind === 'food' ? pickFood : pickGym} disabled={progress !== null}>Retake</button>
+                  <button className="btn" onClick={retake} disabled={progress !== null}>{gym?.source === 'upload' ? 'Change photo' : 'Retake'}</button>
                   <button className="btn primary" onClick={sendGym} disabled={progress !== null}>{progress !== null ? 'Posting…' : 'Post'}</button>
                 </div>
               </div>

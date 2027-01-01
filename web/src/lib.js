@@ -18,6 +18,11 @@ export const money = (c) => `$${(c / 100).toFixed(c % 100 ? 2 : 0)}`;
 export const fmtDay = (d) => { const [y, m, dd] = d.split('-').map(Number); return new Date(Date.UTC(y, m - 1, dd)).toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' }); };
 export const fmtTime = (ts) => new Date(ts).toLocaleString('en-US', { weekday: 'short', hour: 'numeric', minute: '2-digit', timeZone: 'America/New_York' });
 export const addDays = (d, n) => { const [y, m, dd] = d.split('-').map(Number); return new Date(Date.UTC(y, m - 1, dd + n)).toISOString().slice(0, 10); };
+// The day (New York time) a timestamp falls on, as YYYY-MM-DD.
+export const etDayOf = (ts) => new Date(ts).toLocaleDateString('en-CA', { timeZone: 'America/New_York' });
+// 'YYYY-MM-DD HH:MM' from a photo's own data -> "Tue, Dec 29, 2:14 PM". It is the phone's clock, so no time zone is applied.
+export const fmtTaken = (s) => { const [d, t] = s.split(' '); const [y, m, dd] = d.split('-').map(Number); const [h, mi] = t.split(':').map(Number); return new Date(Date.UTC(y, m - 1, dd, h, mi)).toLocaleString('en-US', { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', timeZone: 'UTC' }); };
+export const fmtWeekday = (d) => { const [y, m, dd] = d.split('-').map(Number); return new Date(Date.UTC(y, m - 1, dd)).toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric', timeZone: 'UTC' }); };
 export const media = (f) => `/media/${encodeURIComponent(f)}`;
 export const lsGet = (k) => { try { return localStorage.getItem(k); } catch { return null; } };
 export const lsSet = (k, v) => { try { localStorage.setItem(k, v); } catch { /* ignore */ } };
@@ -42,12 +47,12 @@ export function stakesLine(r) {
 }
 
 // Upload a check-in with progress. Resolves with the server's JSON, rejects with an Error.
-export function uploadCheckin({ file, kind, goalId, note, onProgress }) {
+export function uploadCheckin({ file, kind, goalId, note, source, doneDay, onProgress }) {
   return new Promise((resolve, reject) => {
     if (!file) return reject(new Error('Pick a photo or video first'));
     if (file.size > 100 * 1024 * 1024) return reject(new Error('That file is over 100MB'));
     const fd = new FormData();
-    fd.append('kind', kind); if (goalId) fd.append('goal_id', goalId); fd.append('note', note || ''); fd.append('file', file);
+    fd.append('kind', kind); if (goalId) fd.append('goal_id', goalId); fd.append('note', note || ''); fd.append('source', source === 'upload' ? 'upload' : 'live'); if (doneDay) fd.append('done_day', doneDay); fd.append('file', file);
     const xhr = new XMLHttpRequest();
     xhr.upload.onprogress = (e) => { if (e.lengthComputable && onProgress) onProgress(e.loaded / e.total); };
     xhr.onload = () => {

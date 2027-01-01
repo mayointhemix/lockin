@@ -145,7 +145,7 @@ export default function Today({ personId }) {
         {isMe ? (
           <div className="cta-row">
             <button className="btn primary" onClick={pickGym}><Camera size={17} aria-hidden="true" />{loggedToday ? 'Post another' : 'Log today’s gym'}</button>
-            <span className="muted small">{loggedToday ? 'Extra posts are welcome but count once.' : 'Taken live with the in-app camera. No camera-roll uploads. Only today counts.'}</span>
+            <span className="muted small">{loggedToday ? 'Extra posts are welcome but count once.' : 'Take it live, or upload a photo from this week. Uploads are labelled and count for the day the photo was taken.'}</span>
           </div>
         ) : null}
       </section>
